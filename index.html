@@ -17,7 +17,7 @@
   var PROXY = 'https://long-dawn-73c8.by-mudex.workers.dev';
   var GEM = 'https://long-dew-3ca9.by-mudex.workers.dev';   /* Worker خاص بـ Gemini (المفتاح محفوظ على السيرفر) */
   var ORW = 'https://soft-base-c621.by-mudex.workers.dev';   /* Worker خاص بـ OpenRouter */
-  function px(n) { return n === 'openrouter' ? ORW : PROXY + '/' + n; }
+  function px(n) { return n === 'openrouter' ? ORW + '/openrouter' : PROXY + '/' + n; }
   var ORDER = ['gemini', 'groq', 'cerebras', 'openrouter', 'huggingface', 'mistral', 'sambanova'];
   var P = {
     gemini: { label: 'Google Gemini', link: 'https://aistudio.google.com/apikey', vision: true, maxOut: 16000,
@@ -204,7 +204,7 @@
         catch (e2) { if (signal && signal.aborted) throw e2; throw { net: true }; }
       } else throw { net: true };
     }
-    if (res.status === 404 && (name === 'gemini' || name === 'openrouter')) {
+    if (res.status === 404 && name === 'gemini') {
       var wk = name === 'gemini' ? GEM : ORW;
       try { var alt = await fetch(url.replace(wk, wk + '/' + name), { method: 'POST', headers: headers, body: JSON.stringify(body), signal: signal }); if (alt.status !== 404) res = alt; } catch (e) { if (signal && signal.aborted) throw e; }
     }
