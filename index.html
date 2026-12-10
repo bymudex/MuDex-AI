@@ -138,7 +138,7 @@
     cfg.upd = cfg.upd || {}; var u = cfg.upd.gemini || {};
     if (u.ts && Date.now() - u.ts < 432e5) return;
     try {
-      var res = await fetch(GEM+'/v1beta/models?pageSize=200', { headers: { 'x-goog-api-key': cfg.keys.gemini } });
+      var res = await fetch(GEM+'/v1beta/models?pageSize=200', { headers: { authorization: 'Bearer proxy' } });
       if (!res.ok) return;
       var j = await res.json(), best = { quick: ['', 0], def: ['', 0] };
       (j.models || []).forEach(function (m) {
@@ -177,7 +177,7 @@
       var contents = msgs.map(function (m) { return { role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] }; });
       if (image) contents[contents.length - 1].parts.unshift({ inline_data: { mime_type: image.media_type, data: image.data } });
       url = GEM+'/v1beta/models/' + encodeURIComponent(model) + ':streamGenerateContent?alt=sse';
-      headers = { 'content-type': 'application/json', 'x-goog-api-key': key };
+      headers = { 'content-type': 'application/json', authorization: 'Bearer proxy' };
       var gc = { maxOutputTokens: maxOut };
       if (!opts.noThink && !(cfg.nt && cfg.nt[model])) {
         if (/gemini-2\.5/.test(model) && !/pro/.test(model)) gc.thinkingConfig = { thinkingBudget: tier === 'quick' ? 0 : tier === 'complex' ? 4096 : 1024 };
@@ -197,7 +197,13 @@
     }
     var res;
     try { res = await fetch(url, { method: 'POST', headers: headers, body: JSON.stringify(body), signal: signal }); }
-    catch (e) { if (signal && signal.aborted) throw e; throw { net: true }; }
+    catch (e) {
+      if (signal && signal.aborted) throw e;
+      if (name === 'gemini') { /* ربما الـ Worker لا يسمح بهيدر Authorization في CORS: جرّب x-goog-api-key */
+        try { res = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': 'proxy' }, body: JSON.stringify(body), signal: signal }); }
+        catch (e2) { if (signal && signal.aborted) throw e2; throw { net: true }; }
+      } else throw { net: true };
+    }
     if (res.status === 404 && (name === 'gemini' || name === 'openrouter')) {
       var wk = name === 'gemini' ? GEM : ORW;
       try { var alt = await fetch(url.replace(wk, wk + '/' + name), { method: 'POST', headers: headers, body: JSON.stringify(body), signal: signal }); if (alt.status !== 404) res = alt; } catch (e) { if (signal && signal.aborted) throw e; }
@@ -419,7 +425,7 @@
   }
   var mcache = {};
   async function listModels(n) {
-    var p = P[n], url = n === 'gemini' ? GEM+'/v1beta/models?pageSize=200' : baseOf(n) + '/models', h = n === 'gemini' ? { 'x-goog-api-key': cfg.keys[n] } : { authorization: 'Bearer ' + cfg.keys[n] };
+    var p = P[n], url = n === 'gemini' ? GEM+'/v1beta/models?pageSize=200' : baseOf(n) + '/models', h = n === 'gemini' ? { authorization: 'Bearer proxy' } : { authorization: 'Bearer ' + cfg.keys[n] };
     var res = await fetch(url, { headers: h }); if (!res.ok) throw { status: res.status };
     var j = await res.json(), ids = ((j && (j.data || j.models)) || []).filter(function (m) { return !m.supportedGenerationMethods || m.supportedGenerationMethods.indexOf('generateContent') >= 0; }).map(function (m) { return String(m.id || m.name || '').replace('models/', ''); }).filter(function (id) { return id && !/embed|whisper|guard|tts|audio|image|moderation|rerank|transcribe|live|imagen|veo|lyria/i.test(id); });
     return (mcache[n] = ids.sort());
