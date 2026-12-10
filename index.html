@@ -7,7 +7,7 @@
   var LS = 'mdx_cfg_v1';
   function load() { try { var o = JSON.parse(localStorage.getItem(LS) || '{}'); o.keys = o.keys || {}; o.models = o.models || {}; o.auto = o.auto || {}; o.stat = o.stat || {}; o.use = o.use || {}; o.q = o.q || {}; o.pref = o.pref || ''; o.urls = o.urls || {}; return o; } catch (e) { return { keys: {}, models: {}, auto: {}, stat: {}, use: {}, q: {}, pref: '', urls: {} }; } }
   function save() { try { localStorage.setItem(LS, JSON.stringify(cfg)); } catch (e) {} }
-  var cfg = load(); ['gemini','groq','cerebras','openrouter','huggingface','mistral','sambanova'].forEach(function (n) { cfg.keys[n] = 'proxy'; });
+  var cfg = load(); ['gemini', 'groq', 'openrouter'].forEach(function (n) { if (!cfg.keys[n]) cfg.keys[n] = 'proxy'; }); ['cerebras', 'huggingface', 'mistral', 'sambanova'].forEach(function (n) { if (cfg.keys[n] === 'proxy') delete cfg.keys[n]; });
 
   function err(code, extra) { var e = { code: code }; if (extra) for (var k in extra) e[k] = extra[k]; return e; }
 
@@ -19,49 +19,55 @@
   var ORW = 'https://soft-base-c621.by-mudex.workers.dev';   /* Worker خاص بـ OpenRouter */
   /* كل مزود له Worker على Cloudflare. الموقع يجرّب شكل المسار تلقائيًا (مع اسم المزود أو بدونه) ويحفظ اللي اشتغل */
   var WK = { gemini: [GEM, GEM + '/gemini'], groq: [PROXY + '/groq', PROXY], openrouter: [ORW + '/openrouter', ORW] };
-  function wb(n) { return WK[n][((cfg.ps || {})[n] | 0) % WK[n].length]; }
+  /* لو حطيت مفتاحك: اتصال مباشر بالمزود. لو الخانة فاضية: يستخدم الـ Worker */
+  var DIRECT = { gemini: 'https://generativelanguage.googleapis.com', groq: 'https://api.groq.com/openai/v1', openrouter: 'https://openrouter.ai/api/v1' };
+  function viaWk(n) { return !!WK[n] && cfg.keys[n] === 'proxy'; }
+  function wb(n) { return viaWk(n) ? WK[n][((cfg.ps || {})[n] | 0) % WK[n].length] : DIRECT[n]; }
+  function gemH() { return viaWk('gemini') ? { authorization: 'Bearer proxy' } : { 'x-goog-api-key': cfg.keys.gemini }; }
+  /* 400 مش دايمًا معناها مفتاح غلط: نتأكد من نص الخطأ */
+  function isKeyErr(code, detail) { return code === 401 || code === 403 || (code === 400 && /api.?key|unauthor|authentication|invalid.{0,10}token|credential/i.test(detail || '')); }
   function px(n) { return n === 'openrouter' ? ORW + '/openrouter' : PROXY + '/' + n; }
   var ORDER = ['gemini', 'groq', 'openrouter', 'cerebras', 'huggingface', 'mistral', 'sambanova'];
   var P = {
     gemini: { label: 'Google Gemini', link: 'https://aistudio.google.com/apikey', vision: true, maxOut: 16000,
-      note: 'الأسهل والأقوى: ابدأ به.',
-      models: { quick: ['gemini-flash-lite-latest', 'gemini-2.5-flash-lite', 'gemini-2.5-flash'], default: ['gemini-flash-latest', 'gemini-2.5-flash', 'gemini-2.0-flash'], complex: ['gemini-flash-latest', 'gemini-2.5-flash', 'gemini-2.0-flash'] } },
+      note: 'الأسهل والأقوى: ابدأ به.', pick: /gemini-[\d.]+-flash/i,
+      models: { quick: ['gemini-flash-lite-latest', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'], default: ['gemini-flash-latest', 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite'], complex: ['gemini-flash-latest', 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite'] } },
     groq: { label: 'Groq', link: 'https://console.groq.com/keys', maxOut: 8000,
       url: px('groq') + '/chat/completions', base: px('groq'),
       note: 'سريع جدًا.',
-      pick: /llama.*70b|gpt-oss|llama|qwen/i,
-      visionModel: 'meta-llama/llama-4-scout-17b-16e-instruct',
-      models: { quick: ['openai/gpt-oss-20b', 'llama-3.1-8b-instant'], default: ['openai/gpt-oss-120b', 'llama-3.3-70b-versatile'], complex: ['openai/gpt-oss-120b', 'llama-3.3-70b-versatile'] } },
+      pick: /gpt-oss|qwen/i,
+      visionModel: 'qwen/qwen3.8-27b',
+      models: { quick: ['openai/gpt-oss-20b', 'openai/gpt-oss-120b'], default: ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b'], complex: ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b'] } },
     cerebras: { label: 'Cerebras', link: 'https://cloud.cerebras.ai/platform', maxOut: 8000,
-      url: px('cerebras') + '/chat/completions', base: px('cerebras'),
+      url: 'https://api.cerebras.ai/v1/chat/completions', base: 'https://api.cerebras.ai/v1',
       note: 'سريع جدًا وحصته اليومية كبيرة.',
-      pick: /gpt-oss|llama.*70b|qwen|llama/i,
-      models: { quick: ['gpt-oss-120b', 'llama-3.3-70b'], default: ['gpt-oss-120b', 'qwen-3-235b-a22b-instruct-2507', 'llama-3.3-70b'], complex: ['qwen-3-235b-a22b-instruct-2507', 'gpt-oss-120b', 'llama-3.3-70b'] } },
+      pick: /gpt-oss|qwen/i,
+      models: { quick: ['gpt-oss-120b', 'qwen-3.8-27b'], default: ['gpt-oss-120b', 'qwen-3.8-27b'], complex: ['gpt-oss-120b', 'qwen-3.8-27b'] } },
     openrouter: { label: 'OpenRouter', link: 'https://openrouter.ai/keys', maxOut: 8000,
       url: px('openrouter') + '/chat/completions', base: px('openrouter'),
       note: 'موديلات مجانية متعددة (الأسماء المنتهية بـ :free).',
-      pick: /llama.*70b.*:free|gpt-oss.*:free|:free/i,
-      models: { quick: ['openai/gpt-oss-20b:free', 'meta-llama/llama-3.3-70b-instruct:free', 'openrouter/free'], default: ['openai/gpt-oss-120b:free', 'meta-llama/llama-3.3-70b-instruct:free', 'openrouter/free'], complex: ['openai/gpt-oss-120b:free', 'meta-llama/llama-3.3-70b-instruct:free', 'openrouter/free'] } },
+      pick: /(qwen|gemma|nemotron).*:free|:free/i,
+      models: { quick: ['openrouter/free', 'google/gemma-4-31b-it:free'], default: ['qwen/qwen3.8-27b:free', 'google/gemma-4-31b-it:free', 'openrouter/free'], complex: ['qwen/qwen3.8-27b:free', 'nvidia/nemotron-3-super-120b-a12b:free', 'openrouter/free'] } },
     huggingface: { label: 'Hugging Face', link: 'https://huggingface.co/settings/tokens', maxOut: 8000,
-      url: px('huggingface') + '/chat/completions', base: px('huggingface'),
-      note: 'رصيد مجاني شهري محدود.',
-      pick: /llama.*70b|qwen|gpt-oss|llama/i,
-      models: { quick: ['meta-llama/Llama-3.3-70B-Instruct'], default: ['meta-llama/Llama-3.3-70B-Instruct', 'Qwen/Qwen2.5-72B-Instruct'], complex: ['meta-llama/Llama-3.3-70B-Instruct', 'Qwen/Qwen2.5-72B-Instruct'] } },
+      url: 'https://router.huggingface.co/v1/chat/completions', base: 'https://router.huggingface.co/v1',
+      note: 'رصيد مجاني شهري محدود. لازم التوكن يكون فيه صلاحية Make calls to Inference Providers.',
+      pick: /gpt-oss|llama.*70b|qwen|llama/i,
+      models: { quick: ['openai/gpt-oss-20b', 'meta-llama/Llama-3.3-70B-Instruct'], default: ['openai/gpt-oss-120b', 'meta-llama/Llama-3.3-70B-Instruct'], complex: ['openai/gpt-oss-120b', 'meta-llama/Llama-3.3-70B-Instruct'] } },
     mistral: { label: 'Mistral', link: 'https://console.mistral.ai/api-keys', maxOut: 8000,
-      url: px('mistral') + '/chat/completions', base: px('mistral'),
+      url: 'https://api.mistral.ai/v1/chat/completions', base: 'https://api.mistral.ai/v1',
       note: 'خطة مجانية تجريبية.',
       pick: /mistral-small|mistral-medium|ministral|mistral/i,
       visionModel: 'mistral-small-latest',
       models: { quick: ['mistral-small-latest'], default: ['mistral-small-latest'], complex: ['mistral-small-latest'] } },
     sambanova: { label: 'SambaNova', link: 'https://cloud.sambanova.ai/apis', maxOut: 8000,
-      url: px('sambanova') + '/chat/completions', base: px('sambanova'),
-      note: 'رصيد تجريبي مجاني.',
-      pick: /llama.*70b|gpt-oss|qwen|deepseek|llama/i,
-      models: { quick: ['Meta-Llama-3.1-8B-Instruct'], default: ['Meta-Llama-3.3-70B-Instruct', 'gpt-oss-120b'], complex: ['Meta-Llama-3.3-70B-Instruct', 'gpt-oss-120b'] } }
+      url: 'https://api.sambanova.ai/v1/chat/completions', base: 'https://api.sambanova.ai/v1',
+      note: 'رصيد تجريبي مجاني. ممكن يمنع الاتصال المباشر من المتصفح (CORS)، وساعتها محتاج Worker وتحط رابطه تحت.', alt: true,
+      pick: /gpt-oss|minimax|gemma|qwen|deepseek|llama/i,
+      models: { quick: ['gpt-oss-120b', 'gemma-4-31B-it'], default: ['gpt-oss-120b', 'MiniMax-M3.1-Flash', 'gemma-4-31B-it'], complex: ['gpt-oss-120b', 'MiniMax-M3.1-Flash', 'gemma-4-31B-it'] } }
   };
 
   /* قائمة الموديلات المرشحة بالترتيب: اختيار المستخدم، ثم آخر موديل اشتغل تلقائيًا، ثم الافتراضيات */
-  function baseOf(n) { var p = P[n]; if (WK[n]) return wb(n); return p.dyn ? String((cfg.urls || {})[n] || '').trim().replace(/\/+$/, '').replace(/\/chat\/completions$/, '') : p.base; }
+  function baseOf(n) { var p = P[n]; if (WK[n]) return wb(n); var u = String((cfg.urls || {})[n] || '').trim().replace(/\/+$/, '').replace(/\/chat\/completions$/, ''); return p.dyn ? u : (p.alt && u) || p.base; }
   function modelCands(name, tier, hasImg) {
     var p = P[name], out = [];
     function add(m) { if (m && out.indexOf(m) < 0) out.push(m); }
@@ -70,16 +76,16 @@
     else { var u = (cfg.upd || {})[name]; if (u) add(tier === 'quick' ? u.quick : u.def); add(cfg.auto[name]); [].concat(p.models[tier] || p.models['default']).forEach(add); [].concat(p.models['default']).forEach(add); }
     return out;
   }
-  function isModelErr(e) { return !!e && (e.status === 404 || (e.status === 429 && /limit:\s*0|not available|free.?tier/i.test(e.msg || '')) || (e.status === 400 && /model|decommission|not found|does not exist/i.test(e.msg || ''))); }
+  function isModelErr(e) { return !!e && (e.status === 404 || e.status === 410 || (e.status === 429 && /limit:\s*0|not available|free.?tier/i.test(e.msg || '')) || (e.status === 400 && /model|decommission|not found|does not exist/i.test(e.msg || ''))); }
 
   /* لو كل الأسماء فشلت: اسأل المزود عن موديلاته واختر أنسبها */
   async function discover(name, signal) {
     var p = P[name], bs = baseOf(name); if (!bs) return null;
     try {
-      var res = await fetch(bs + '/models', { headers: { authorization: 'Bearer ' + cfg.keys[name] }, signal: signal });
+      var g = name === 'gemini', res = await fetch(g ? bs + '/v1beta/models?pageSize=200' : bs + '/models', { headers: g ? gemH() : { authorization: 'Bearer ' + cfg.keys[name] }, signal: signal });
       if (!res.ok) return null;
-      var j = await res.json(), ids = ((j && j.data) || j.models || []).map(function (m) { return m.id || m.name; }).filter(Boolean);
-      ids = ids.filter(function (id) { return !/embed|whisper|guard|tts|audio|image|moderation|rerank|transcribe|vision-preview/i.test(id); });
+      var j = await res.json(), ids = ((j && j.data) || j.models || []).map(function (m) { return String(m.id || m.name || '').replace('models/', ''); }).filter(Boolean);
+      ids = ids.filter(function (id) { return !/embed|whisper|guard|tts|orpheus|compound|audio|image|moderation|rerank|transcribe|live|vision-preview/i.test(id); });
       var best = ids.filter(function (id) { return p.pick && p.pick.test(id); });
       return (best[0] || ids[0]) || null;
     } catch (e) { return null; }
@@ -104,7 +110,7 @@
 
   /* ---------- السرعة: ترتيب المزودين حسب المستوى + تجاوز المزود المتعطل مؤقتًا ---------- */
   var FASTORD = ['groq', 'gemini', 'openrouter', 'cerebras', 'mistral', 'sambanova', 'huggingface'];
-  function deadKey(n) { var t = cfg.stat[n]; return !!t && !t.ok && (t.code === 400 || t.code === 401 || t.code === 403) && Date.now() - t.ts < 6e5; }
+  function deadKey(n) { var t = cfg.stat[n]; return !!t && !t.ok && isKeyErr(t.code, t.detail) && Date.now() - t.ts < 6e5; }
   var cool = {};
   function orderFor(tier, hasImg, search) {
     var base = tier === 'quick' ? FASTORD : ORDER;
@@ -142,7 +148,7 @@
     cfg.upd = cfg.upd || {}; var u = cfg.upd.gemini || {};
     if (u.ts && Date.now() - u.ts < 432e5) return;
     try {
-      var res = await fetch(wb('gemini')+'/v1beta/models?pageSize=200', { headers: { authorization: 'Bearer proxy' } });
+      var res = await fetch(wb('gemini')+'/v1beta/models?pageSize=200', { headers: gemH() });
       if (!res.ok) return;
       var j = await res.json(), best = { quick: ['', 0], def: ['', 0] };
       (j.models || []).forEach(function (m) {
@@ -163,7 +169,7 @@
     var cands = modelCands(name, tier, !!image), last = null;
     for (var i = 0; i < cands.length; i++) {
       try { return await callModel(name, cands[i], msgs, image, signal, maxOverride, opts, tier); }
-      catch (e) { if (isModelErr(e)) { last = e; continue; } throw e; }
+      catch (e) { if (isModelErr(e) || (e && e.status === 429 && (name === 'gemini' || name === 'openrouter') && i < cands.length - 1)) { last = e; continue; } throw e; }
     }
     if (!cfg.models[name] || last) {
       var found = await discover(name, signal);
@@ -182,7 +188,7 @@
       var contents = msgs.map(function (m) { return { role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] }; });
       if (image) contents[contents.length - 1].parts.unshift({ inline_data: { mime_type: image.media_type, data: image.data } });
       url = wb('gemini')+'/v1beta/models/' + encodeURIComponent(model) + ':streamGenerateContent?alt=sse';
-      headers = { 'content-type': 'application/json', authorization: 'Bearer proxy' };
+      headers = Object.assign({ 'content-type': 'application/json' }, gemH());
       var gc = { maxOutputTokens: maxOut };
       if (!opts.noThink && !(cfg.nt && cfg.nt[model])) {
         if (/gemini-2\.5/.test(model) && !/pro/.test(model)) gc.thinkingConfig = { thinkingBudget: tier === 'quick' ? 0 : tier === 'complex' ? 4096 : 1024 };
@@ -194,14 +200,14 @@
     } else {
       var m2 = msgs.map(function (m) { return { role: m.role, content: m.content }; });
       if (image) m2[m2.length - 1].content = [{ type: 'text', text: m2[m2.length - 1].content }, { type: 'image_url', image_url: { url: 'data:' + image.media_type + ';base64,' + image.data } }];
-      url = p.dyn ? baseOf(name) + '/chat/completions' : p.url;
+      url = baseOf(name) + '/chat/completions';
       headers = { 'content-type': 'application/json', authorization: 'Bearer ' + key };
       body = { model: model, max_tokens: maxOut, stream: true, messages: m2 };
       if (typeof opts.temp === 'number') body.temperature = opts.temp;
       if (/gpt-oss/.test(model)) body.reasoning_effort = tier === 'quick' ? 'low' : tier === 'complex' ? 'high' : 'medium';
     }
     var res, sfx = name === 'gemini' ? '/v1beta/models/' + encodeURIComponent(model) + ':streamGenerateContent?alt=sse' : '/chat/completions';
-    var styles = WK[name] || null, n0 = styles ? (((cfg.ps || {})[name] | 0) % styles.length) : 0, tries = styles ? styles.length : 1, usedIdx = n0;
+    var styles = viaWk(name) ? WK[name] : null, n0 = styles ? (((cfg.ps || {})[name] | 0) % styles.length) : 0, tries = styles ? styles.length : 1, usedIdx = n0;
     for (var ti = 0; ti < tries; ti++) {
       usedIdx = styles ? (n0 + ti) % tries : 0;
       var u2 = styles ? styles[usedIdx] + sfx : url;
@@ -209,7 +215,7 @@
       catch (e) {
         if (signal && signal.aborted) throw e;
         res = null;
-        if (name === 'gemini') { /* ربما الـ Worker لا يسمح بهيدر Authorization: جرّب x-goog-api-key */
+        if (name === 'gemini' && viaWk(name)) { /* ربما الـ Worker لا يسمح بهيدر Authorization: جرّب x-goog-api-key */
           try { res = await fetch(u2, { method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': 'proxy' }, body: JSON.stringify(body), signal: signal }); }
           catch (e2) { if (signal && signal.aborted) throw e2; res = null; }
         }
@@ -222,6 +228,7 @@
     grabQ(name, res);
     if (!res.ok) { var t = ''; try { t = (await res.text()).slice(0, 300); } catch (e) {}
       if (name === 'gemini' && res.status === 400 && /thinking|tool|search/i.test(t) && !(opts.noThink && !opts.search)) { (cfg.nt = cfg.nt || {})[model] = 1; save(); return callModel(name, model, msgs, image, signal, maxOverride, { noThink: true, search: false }, tier); }
+      if (res.status === 413 && maxOut > 1000) return callModel(name, model, msgs, image, signal, Math.floor(maxOut / 2), opts, tier); /* الطلب أكبر من حد المزود */
       throw { status: res.status, msg: t }; }
     lastM[name] = model;
     return res;
@@ -288,7 +295,7 @@
       try { res = await callOne(name, tier, msgs, image, signal, opts.maxOut, { search: !!opts.search && name === 'gemini', temp: opts.temp }); }
       catch (e) {
         if (signal && signal.aborted) throw err('cancelled', { text: '' });
-        cfg.stat[name] = { ok: false, warn: e.status === 429, code: e.status || 0, detail: String(e.msg || '').slice(0, 160), ts: Date.now(), msg: e.status === 429 ? 'وصلت للحد المؤقت' : (e.status === 400 || e.status === 401 || e.status === 403) ? 'المفتاح غير صحيح أو غير مفعّل' : !e.status ? 'تعذّر الاتصال' : 'خطأ ' + e.status }; if (e.status === 429) cfg.q[name] = { zero: true, ts: Date.now() }; save();
+        cfg.stat[name] = { ok: false, warn: e.status === 429, code: e.status || 0, detail: String(e.msg || '').slice(0, 160), ts: Date.now(), msg: e.status === 429 ? 'وصلت للحد المؤقت' : isKeyErr(e.status, e.msg) ? 'المفتاح غير صحيح أو غير مفعّل' : !e.status ? 'تعذّر الاتصال' : 'خطأ ' + e.status }; if (e.status === 429) cfg.q[name] = { zero: true, ts: Date.now() }; save();
         fails.push(e.status || 'net'); cool[name] = Date.now() + (e.status === 429 ? 45e3 : e.status === 401 || e.status === 403 ? 6e5 : 2e4); continue;
       }
       try {
@@ -360,7 +367,9 @@
       return '<div class="prov"><a href="' + p.link + '" target="_blank" rel="noopener">احصل على مفتاح مجاني</a><b>' + p.label + '</b>' +
         '<div class="pnote">' + esc(p.note || '') + '</div>' +
         (p.dyn ? '<input type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" data-u="' + n + '" placeholder="عنوان السيرفر: http://localhost:3001/v1">' : '') +
-        '<input type="password" autocomplete="off" autocapitalize="off" spellcheck="false" data-k="' + n + '" placeholder="' + (p.dyn ? 'الصق مفتاح freellmapi-…' : 'الصق المفتاح هنا') + '"></div>';
+        '<input type="password" autocomplete="off" autocapitalize="off" spellcheck="false" data-k="' + n + '" placeholder="الصق مفتاحك هنا">' +
+        (WK[n] ? '<div class="pnote">اختياري: لو سبت الخانة فاضية يستخدم Cloudflare.</div>' : '') +
+        (p.alt ? '<input type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" data-u="' + n + '" placeholder="رابط Worker (اختياري)">' : '') + '</div>';
     }).join('');
     var adv = ORDER.map(function (n) {
       return '<input type="text" autocomplete="off" autocapitalize="off" spellcheck="false" data-m="' + n + '" placeholder="' + esc(P[n].label) + ': ' + esc([].concat(P[n].models['default'])[0]) + '">';
@@ -377,19 +386,21 @@
 
     modal.addEventListener('click', function (e) { if (e.target === modal) closeSettings(); });
     modal.querySelector('#mdxClose').onclick = closeSettings;
-    modal.querySelector('#mdxSave').onclick = function () { collect(); closeSettings(); };
+    modal.querySelector('#mdxSave').onclick = function () { collect(); closeSettings(); selfUpdate(); };
     modal.querySelector('#mdxTest').onclick = function () { collect(); runTest(); };
     modal.querySelector('#mdxStat').onclick = function () { collect(); closeSettings(); openStatus(); };
   }
 
   function fill() {
-    modal.querySelectorAll('[data-k]').forEach(function (i) { i.value = cfg.keys[i.getAttribute('data-k')] || ''; });
+    modal.querySelectorAll('[data-k]').forEach(function (i) { var k = cfg.keys[i.getAttribute('data-k')]; i.value = k && k !== 'proxy' ? k : ''; });
     modal.querySelectorAll('[data-m]').forEach(function (i) { i.value = cfg.models[i.getAttribute('data-m')] || ''; });
     modal.querySelectorAll('[data-u]').forEach(function (i) { i.value = (cfg.urls || {})[i.getAttribute('data-u')] || ''; });
     modal.querySelector('#mdxRes').textContent = '';
   }
   function collect() {
-    modal.querySelectorAll('[data-k]').forEach(function (i) { var v = i.value.trim(); if (v) cfg.keys[i.getAttribute('data-k')] = v; else delete cfg.keys[i.getAttribute('data-k')]; });
+    modal.querySelectorAll('[data-k]').forEach(function (i) { var n = i.getAttribute('data-k'), v = i.value.trim() || (WK[n] ? 'proxy' : '');
+      if (v !== (cfg.keys[n] || '')) { delete cfg.stat[n]; delete cfg.q[n]; delete cool[n]; delete mcache[n]; if (cfg.auto) delete cfg.auto[n]; if (cfg.upd) delete cfg.upd[n]; } /* مفتاح جديد: امسح الأخطاء القديمة */
+      if (v) cfg.keys[n] = v; else delete cfg.keys[n]; });
     modal.querySelectorAll('[data-m]').forEach(function (i) { var v = i.value.trim(); if (v) cfg.models[i.getAttribute('data-m')] = v; else delete cfg.models[i.getAttribute('data-m')]; });
     cfg.urls = cfg.urls || {};
     modal.querySelectorAll('[data-u]').forEach(function (i) { var v = i.value.trim(); if (v) cfg.urls[i.getAttribute('data-u')] = v; else delete cfg.urls[i.getAttribute('data-u')]; });
@@ -411,10 +422,11 @@
         lines.push(r.text.trim() ? '✓ ' + label + ': يعمل' : '✗ ' + label + ': لم يصل رد (جرّب اسم موديل آخر)');
       } catch (e) {
         lines.push('✗ ' + label + ': ' + (e && e.net ? 'تعذّر الاتصال (تأكد من الإنترنت، وقد يمنع المزود الاتصال من المتصفح)' :
-          e && (e.status === 400 || e.status === 401 || e.status === 403) ? 'المفتاح غير صحيح أو غير مفعّل (' + e.status + ')' :
+          e && isKeyErr(e.status, e.msg) ? 'المفتاح غير صحيح أو غير مفعّل (' + e.status + ')' :
           e && e.status === 404 ? 'اسم الموديل غير متاح (404). غيّره من الإعدادات المتقدمة' :
           e && e.status === 429 ? 'وصلت لحد الاستخدام المؤقت (429) لكن المفتاح سليم' :
           'خطأ ' + ((e && e.status) || ''))); 
+        if (e && e.msg) lines[lines.length - 1] += '\n   ↳ ' + String(e.msg).replace(/\s+/g, ' ').slice(0, 150);
       }
       out.textContent = lines.join('\n');
     }
@@ -428,7 +440,7 @@
       ok = !!r.text.trim(); msg = ok ? 'يعمل' : 'لم يصل رد (جرّب موديلًا آخر)'; bump(n);
     } catch (e) {
       code = (e && e.status) || 0; detail = String((e && e.msg) || '').slice(0, 160); warn = !!e && e.status === 429;
-      msg = e && e.net ? 'تعذّر الاتصال (قد يمنع المزود الاتصال من المتصفح)' : e && (e.status === 400 || e.status === 401 || e.status === 403) ? 'المفتاح غير صحيح أو غير مفعّل' : e && e.status === 404 ? 'اسم الموديل غير متاح' : warn ? 'وصلت للحد المؤقت (المفتاح سليم)' : 'خطأ ' + ((e && e.status) || '');
+      msg = e && e.net ? 'تعذّر الاتصال (قد يمنع المزود الاتصال من المتصفح)' : e && isKeyErr(e.status, e.msg) ? 'المفتاح غير صحيح أو غير مفعّل' : e && e.status === 404 ? 'اسم الموديل غير متاح' : warn ? 'وصلت للحد المؤقت (المفتاح سليم)' : 'خطأ ' + ((e && e.status) || '');
       if (warn) cfg.q[n] = { zero: true, ts: Date.now() };
     }
     if (!ok) cfg.stat[n] = { ok: false, warn: warn, code: code, detail: detail, ts: Date.now(), msg: msg };
@@ -436,7 +448,7 @@
   }
   var mcache = {};
   async function listModels(n) {
-    var p = P[n], url = n === 'gemini' ? wb('gemini')+'/v1beta/models?pageSize=200' : baseOf(n) + '/models', h = n === 'gemini' ? { authorization: 'Bearer proxy' } : { authorization: 'Bearer ' + cfg.keys[n] };
+    var p = P[n], url = n === 'gemini' ? wb('gemini')+'/v1beta/models?pageSize=200' : baseOf(n) + '/models', h = n === 'gemini' ? gemH() : { authorization: 'Bearer ' + cfg.keys[n] };
     var res = await fetch(url, { headers: h }); if (!res.ok) throw { status: res.status };
     var j = await res.json(), ids = ((j && (j.data || j.models)) || []).filter(function (m) { return !m.supportedGenerationMethods || m.supportedGenerationMethods.indexOf('generateContent') >= 0; }).map(function (m) { return String(m.id || m.name || '').replace('models/', ''); }).filter(function (id) { return id && !/embed|whisper|guard|tts|audio|image|moderation|rerank|transcribe|live|imagen|veo|lyria/i.test(id); });
     return (mcache[n] = ids.sort());
@@ -476,7 +488,7 @@
       '<div class="pr"><button class="pri" data-a="all">اختبار الكل</button><button data-a="auto">ترتيب تلقائي</button><button data-a="keys">المفاتيح</button><button data-a="wipe">مسح المحادثات</button><button data-a="close">إغلاق</button></div>';
     ORDER.forEach(function (n) {
       var p = P[n], has = !!cfg.keys[n], s = cfg.stat[n], q = quotaOf(n), badge, cls, state = '';
-      var keyBad = !!s && !s.ok && !s.warn && (s.code === 400 || s.code === 401 || s.code === 403 || /المفتاح غير صحيح/.test(s.msg || ''));
+      var keyBad = !!s && !s.ok && !s.warn && (isKeyErr(s.code, s.detail) || /المفتاح غير صحيح/.test(s.msg || ''));
       if (!has || keyBad) { state = 'locked'; badge = '🔒 مقفول'; cls = 'lock'; }
       else if (!s) { badge = 'لم يُختبر'; cls = ''; }
       else if (s.ok) { badge = 'يعمل'; cls = 'ok'; }
@@ -485,7 +497,7 @@
       var cur = (s && s.model) || cfg.models[n] || [].concat(p.models['default'])[0];
       html += '<div class="pv ' + state + (cfg.pref === n ? ' main' : '') + '"><div class="ph"><b>' + esc(p.label) + (cfg.pref === n ? ' ★' : '') + '</b><span class="bd ' + cls + '">' + badge + '</span></div>';
       if (state === 'locked') {
-        html += '<p class="lk">' + (has ? 'لا يوجد مفتاح صالح لهذا المزود على السيرفر. أضف المفتاح كـ Secret في Cloudflare ثم اضغط اختبار.' : 'لا يوجد مفتاح لهذا المزود.') + '</p>';
+        html += '<p class="lk">' + (!has ? 'أضف مفتاحك من زر «المفاتيح» لتفعيل هذا المزود.' : viaWk(n) ? 'المفتاح على Cloudflare مرفوض من المزود. غيّر الـ Secret ثم Deploy ثم اضغط اختبار.' : 'المفتاح مرفوض من المزود. تأكد منه من زر «المفاتيح».') + '</p>';
         if (s && s.detail) html += '<p class="lk" dir="ltr" style="text-align:left;font-size:12px;word-break:break-all">' + esc(s.detail) + '</p>';
         if (has) html += '<div class="pr"><button data-a="test" data-n="' + n + '">إعادة الاختبار</button></div>';
       } else if (has) {
