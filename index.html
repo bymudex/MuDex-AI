@@ -25,7 +25,7 @@
   function wb(n) { return viaWk(n) ? WK[n][((cfg.ps || {})[n] | 0) % WK[n].length] : DIRECT[n]; }
   function gemH() { return viaWk('gemini') ? { authorization: 'Bearer proxy' } : { 'x-goog-api-key': cfg.keys.gemini }; }
   /* 400 مش دايمًا معناها مفتاح غلط: نتأكد من نص الخطأ */
-  function isKeyErr(code, detail) { return code === 401 || code === 403 || (code === 400 && /api.?key|unauthor|authentication|invalid.{0,10}token|credential/i.test(detail || '')); }
+  function isKeyErr(code, detail) { if (/model not allowed/i.test(detail || '')) return false; return code === 401 || code === 403 || (code === 400 && /api.?key|unauthor|authentication|invalid.{0,10}token|credential/i.test(detail || '')); }
   function px(n) { return n === 'openrouter' ? ORW + '/openrouter' : PROXY + '/' + n; }
   var ORDER = ['gemini', 'groq', 'openrouter'];
   var P = {
@@ -55,7 +55,15 @@
     else { var u = (cfg.upd || {})[name]; if (u) add(tier === 'quick' ? u.quick : u.def); add(cfg.auto[name]); [].concat(p.models[tier] || p.models['default']).forEach(add); [].concat(p.models['default']).forEach(add); }
     return out;
   }
-  function isModelErr(e) { return !!e && (e.status === 404 || e.status === 410 || (e.status === 429 && /limit:\s*0|not available|free.?tier/i.test(e.msg || '')) || (e.status === 400 && /model|decommission|not found|does not exist/i.test(e.msg || ''))); }
+  /* 429 مش دايمًا معناها إن حصتك خلصت: نفرّق بين الأسباب ونحدد مدة الانتظار */
+  function limInfo(e) {
+    var m = String((e && e.msg) || ''), s = parseFloat((/retry(?:Delay|[ -]?after)?\D{0,12}?(\d+(?:\.\d+)?)\s*s/i.exec(m) || [])[1]) || 0;
+    if (/limit:\s*0/i.test(m)) return { k: 'zero', ttl: 216e5, t: 'الموديل ده مش متاح في الخطة المجانية' };
+    if (/temporarily rate-limited|provider returned error|upstream/i.test(m)) return { k: 'up', ttl: 12e4, t: 'الموديل المجاني مزحوم عند المزود نفسه (مش من حصتك)، جرّب بعد دقيقة' };
+    if (/per.?day|daily|requests per day/i.test(m)) return { k: 'day', ttl: 216e5, t: 'الحصة اليومية للمفتاح خلصت (المفتاح مشترك على Cloudflare)' };
+    return { k: 'min', ttl: Math.max(6e4, s * 1e3 + 5e3), t: 'حد الطلبات في الدقيقة، بيتفك خلال ثواني' };
+  }
+  function isModelErr(e) { return !!e && (e.status === 404 || (e.status === 403 && /model not allowed/i.test(e.msg || '')) || e.status === 410 || (e.status === 429 && /limit:\s*0|not available|free.?tier/i.test(e.msg || '')) || (e.status === 400 && /model|decommission|not found|does not exist/i.test(e.msg || ''))); }
 
   /* لو كل الأسماء فشلت: اسأل المزود عن موديلاته واختر أنسبها */
   async function discover(name, signal) {
@@ -104,10 +112,10 @@
   /* حالة المزودين والحصة */
   var lastM = {}, DAILY = { gemini: 250, groq: 1000, openrouter: 50 };
   function today() { return new Date().toISOString().slice(0, 10); }
-  function bump(n) { var u = cfg.use[n]; if (!u || u.day !== today()) u = cfg.use[n] = { day: today(), n: 0 }; u.n++; cfg.stat[n] = { ok: true, ts: Date.now(), msg: 'يعمل', model: lastM[n] || '' }; save(); }
+  function bump(n) { var u = cfg.use[n]; if (!u || u.day !== today()) u = cfg.use[n] = { day: today(), n: 0 }; u.n++; if (cfg.q[n] && cfg.q[n].zero) delete cfg.q[n]; cfg.stat[n] = { ok: true, ts: Date.now(), msg: 'يعمل', model: lastM[n] || '' }; save(); }
   function quotaOf(n) {
     var q = cfg.q[n];
-    if (q && q.zero && Date.now() - q.ts < 36e5) return { pct: 0, real: false, txt: 'وصلت للحد المؤقت' };
+    if (q && q.zero && Date.now() - q.ts < (q.ttl || 9e4)) return { pct: 0, real: false, zero: true, txt: 'وصلت للحد المؤقت' };
     if (q && q.real && Date.now() - q.ts < 864e5) return { pct: q.pct, real: true, txt: 'متبقي ' + q.rem + ' من ' + q.lim + ' طلب' };
     var u = cfg.use[n], used = u && u.day === today() ? u.n : 0;
     return { pct: Math.max(0, Math.round(100 - used / DAILY[n] * 100)), real: false, txt: 'استخدمت ' + used + ' طلب اليوم (حد يومي تقريبي ' + DAILY[n] + ')' };
@@ -141,14 +149,14 @@
     } catch (e) {}
   }
   setTimeout(selfUpdate, 1500);
-  setTimeout(function () { ORDER.forEach(function (n) { if (cfg.keys[n] && deadKey(n)) testOne(n); }); }, 3500);
+  setTimeout(function () { ORDER.forEach(function (n) { var t = cfg.stat[n]; if (cfg.keys[n] && t && !t.ok && !t.warn) testOne(n); }); }, 3500);
 
   /* ---------- طلب واحد لمزود واحد ---------- */
   async function callOne(name, tier, msgs, image, signal, maxOverride, opts) {
     var cands = modelCands(name, tier, !!image), last = null;
     for (var i = 0; i < cands.length; i++) {
       try { return await callModel(name, cands[i], msgs, image, signal, maxOverride, opts, tier); }
-      catch (e) { if (isModelErr(e) || (e && e.status === 429 && (name === 'gemini' || name === 'openrouter') && i < cands.length - 1)) { last = e; continue; } throw e; }
+      catch (e) { if (isModelErr(e) || (e && (e.status === 429 || e.status >= 500) && i < cands.length - 1)) { last = e; continue; } throw e; }
     }
     if (!cfg.models[name] || last) {
       var found = await discover(name, signal);
@@ -274,7 +282,7 @@
       try { res = await callOne(name, tier, msgs, image, signal, opts.maxOut, { search: !!opts.search && name === 'gemini', temp: opts.temp }); }
       catch (e) {
         if (signal && signal.aborted) throw err('cancelled', { text: '' });
-        cfg.stat[name] = { ok: false, warn: e.status === 429, code: e.status || 0, detail: String(e.msg || '').slice(0, 160), ts: Date.now(), msg: e.status === 429 ? 'وصلت للحد المؤقت' : isKeyErr(e.status, e.msg) ? 'المفتاح غير صحيح أو غير مفعّل' : !e.status ? 'تعذّر الاتصال' : 'خطأ ' + e.status }; if (e.status === 429) cfg.q[name] = { zero: true, ts: Date.now() }; save();
+        cfg.stat[name] = { ok: false, warn: e.status === 429, code: e.status || 0, detail: String(e.msg || '').slice(0, 160), ts: Date.now(), msg: e.status === 429 ? limInfo(e).t : isKeyErr(e.status, e.msg) ? 'المفتاح غير صحيح أو غير مفعّل' : !e.status ? 'تعذّر الاتصال' : 'خطأ ' + e.status }; if (e.status === 429) cfg.q[name] = { zero: true, ts: Date.now(), ttl: limInfo(e).ttl }; save();
         fails.push(e.status || 'net'); cool[name] = Date.now() + (e.status === 429 ? 45e3 : e.status === 401 || e.status === 403 ? 6e5 : 2e4); continue;
       }
       try {
@@ -403,7 +411,8 @@
         lines.push('✗ ' + label + ': ' + (e && e.net ? 'تعذّر الاتصال (تأكد من الإنترنت، وقد يمنع المزود الاتصال من المتصفح)' :
           e && isKeyErr(e.status, e.msg) ? 'المفتاح غير صحيح أو غير مفعّل (' + e.status + ')' :
           e && e.status === 404 ? 'اسم الموديل غير متاح (404). غيّره من الإعدادات المتقدمة' :
-          e && e.status === 429 ? 'وصلت لحد الاستخدام المؤقت (429) لكن المفتاح سليم' :
+          e && e.status === 429 ? limInfo(e).t + ' (429، المفتاح سليم)' :
+          e && e.status === 403 ? 'الـ Worker رفض الموديل (403). حدّث الـ Worker أو غيّر الموديل' :
           'خطأ ' + ((e && e.status) || ''))); 
         if (e && e.msg) lines[lines.length - 1] += '\n   ↳ ' + String(e.msg).replace(/\s+/g, ' ').slice(0, 150);
       }
@@ -419,8 +428,8 @@
       ok = !!r.text.trim(); msg = ok ? 'يعمل' : 'لم يصل رد (جرّب موديلًا آخر)'; bump(n);
     } catch (e) {
       code = (e && e.status) || 0; detail = String((e && e.msg) || '').slice(0, 160); warn = !!e && e.status === 429;
-      msg = e && e.net ? 'تعذّر الاتصال (قد يمنع المزود الاتصال من المتصفح)' : e && isKeyErr(e.status, e.msg) ? 'المفتاح غير صحيح أو غير مفعّل' : e && e.status === 404 ? 'اسم الموديل غير متاح' : warn ? 'وصلت للحد المؤقت (المفتاح سليم)' : 'خطأ ' + ((e && e.status) || '');
-      if (warn) cfg.q[n] = { zero: true, ts: Date.now() };
+      msg = e && e.net ? 'تعذّر الاتصال (قد يمنع المزود الاتصال من المتصفح)' : e && isKeyErr(e.status, e.msg) ? 'المفتاح غير صحيح أو غير مفعّل' : e && e.status === 404 ? 'اسم الموديل غير متاح' : warn ? limInfo(e).t + ' (المفتاح سليم)' : e && e.status === 403 ? 'الـ Worker رفض الموديل (حدّث الـ Worker أو غيّر الموديل)' : 'خطأ ' + ((e && e.status) || '');
+      if (warn) cfg.q[n] = { zero: true, ts: Date.now(), ttl: limInfo(e).ttl };
     }
     if (!ok) cfg.stat[n] = { ok: false, warn: warn, code: code, detail: detail, ts: Date.now(), msg: msg };
     save(); return cfg.stat[n];
@@ -471,7 +480,8 @@
       if (!has || keyBad) { state = 'locked'; badge = '🔒 مقفول'; cls = 'lock'; }
       else if (!s) { badge = 'لم يُختبر'; cls = ''; }
       else if (s.ok) { badge = 'يعمل'; cls = 'ok'; }
-      else if (s.warn) { badge = 'حد مؤقت'; cls = 'warn'; }
+      else if (s.warn && q.zero) { badge = 'حد مؤقت'; cls = 'warn'; }
+      else if (s.warn) { badge = 'أعد الاختبار'; cls = ''; }
       else { state = 'off'; badge = 'لا يعمل'; cls = 'off'; }
       var cur = (s && s.model) || cfg.models[n] || [].concat(p.models['default'])[0];
       html += '<div class="pv ' + state + (cfg.pref === n ? ' main' : '') + '"><div class="ph"><b>' + esc(p.label) + (cfg.pref === n ? ' ★' : '') + '</b><span class="bd ' + cls + '">' + badge + '</span></div>';

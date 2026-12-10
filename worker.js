@@ -1,14 +1,12 @@
-// MuDex AI+ proxy: يحفظ كل مفاتيح المزودين كـ Secrets، والمتصفح ما يشوفهاش أبدًا
-const CORS = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization",
-};
+// MuDex AI+ proxy: Gemini + Groq + OpenRouter فقط.
+// المفاتيح محفوظة كـ Secrets (GEMINI_API_KEY / GROQ_API_KEY / OPENROUTER_API_KEY) والمتصفح ما يشوفهاش.
+// اختياري: ALLOWED_ORIGINS = "https://موقعك.com,https://تاني.com" لتقييد الاستخدام على موقعك بس.
+
 const MAX_TOKENS = 4096;
 
 const openaiRoutes = () => [
   { method: "GET", path: /^\/models$/ },
-  { method: "POST", path: /^\/chat\/completions$/, openai: true },
+  { method: "POST", path: /^\/chat\/completions$/ },
 ];
 
 const PROVIDERS = {
@@ -32,46 +30,44 @@ const PROVIDERS = {
     base: "https://openrouter.ai/api/v1",
     auth: (env) => ({ Authorization: `Bearer ${env.OPENROUTER_API_KEY}` }),
     routes: openaiRoutes(),
-    // موديلات مجانية بس
-    modelOk: (m) => /:free$/.test(m),
-  },
-  cerebras: {
-    base: "https://api.cerebras.ai/v1",
-    auth: (env) => ({ Authorization: `Bearer ${env.CEREBRAS_API_KEY}` }),
-    routes: openaiRoutes(),
-    modelOk: () => true,
-  },
-  mistral: {
-    base: "https://api.mistral.ai/v1",
-    auth: (env) => ({ Authorization: `Bearer ${env.MISTRAL_API_KEY}` }),
-    routes: openaiRoutes(),
-    modelOk: () => true,
-  },
-  sambanova: {
-    base: "https://api.sambanova.ai/v1",
-    auth: (env) => ({ Authorization: `Bearer ${env.SAMBANOVA_API_KEY}` }),
-    routes: openaiRoutes(),
-    modelOk: () => true,
-  },
-  huggingface: {
-    base: "https://router.huggingface.co/v1",
-    auth: (env) => ({ Authorization: `Bearer ${env.HF_TOKEN}` }),
-    routes: openaiRoutes(),
-    modelOk: () => true,
+    // موديلات مجانية بس. openrouter/free هو الراوتر المجاني وما بينتهيش بـ :free،
+    // وكان بيتعمله رفض 403 غلط فيظهر المزود "مقفول" مع إن المفتاح سليم.
+    modelOk: (m) => /:free$/.test(m) || m === "openrouter/free",
   },
 };
 
-const text = (msg, status) => new Response(msg, { status, headers: CORS });
+// هيدرز الحد اللي نمررها للموقع (عشان يعرض المتبقي الحقيقي ويعرف مدة الانتظار)
+const PASS_HEADERS = /^(retry-after|x-ratelimit-.*)$/i;
+
+function corsFor(request, env) {
+  const origin = request.headers.get("Origin") || "";
+  const list = (env.ALLOWED_ORIGINS || "").split(",").map((s) => s.trim()).filter(Boolean);
+  let allow = "*";
+  if (list.length) allow = list.includes(origin) ? origin : null;
+  const h = {
+    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization, x-goog-api-key",
+    "Access-Control-Expose-Headers": "retry-after, x-ratelimit-limit-requests, x-ratelimit-remaining-requests, x-ratelimit-limit-requests-day, x-ratelimit-remaining-requests-day, x-ratelimit-limit-tokens, x-ratelimit-remaining-tokens",
+    "Access-Control-Max-Age": "86400",
+    Vary: "Origin",
+  };
+  if (allow) h["Access-Control-Allow-Origin"] = allow;
+  return { headers: h, allowed: !!allow };
+}
 
 export default {
   async fetch(request, env) {
-    if (request.method === "OPTIONS") {
-      return new Response(null, { headers: CORS });
-    }
+    const cors = corsFor(request, env);
+    const text = (msg, status) => new Response(msg, { status, headers: cors.headers });
+
+    if (!cors.allowed) return text("Origin not allowed", 403);
+    if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors.headers });
 
     const url = new URL(request.url);
     const parts = url.pathname.split("/").filter(Boolean);
-    const name = parts.shift();
+    let name = parts[0];
+    if (PROVIDERS[name]) parts.shift();
+    else if (name === "v1beta") name = "gemini"; // مسار Gemini بدون اسم المزود
     const p = PROVIDERS[name];
     if (!p) return text("Unknown provider", 404);
 
@@ -80,9 +76,7 @@ export default {
     if (!route) return text("Route not allowed", 405);
 
     const auth = p.auth(env);
-    if (Object.values(auth).some((v) => !v)) {
-      return text("Provider key not configured", 503);
-    }
+    if (Object.values(auth).some((v) => !v)) return text("Provider key not configured", 503);
 
     let payload = null;
     if (request.method === "POST") {
@@ -107,18 +101,21 @@ export default {
       if (!model || !p.modelOk(model)) return text("Model not allowed", 403);
     }
 
-    const upstream = await fetch(p.base + rel + url.search, {
-      method: request.method,
-      headers: { "Content-Type": "application/json", ...auth },
-      body: payload ? JSON.stringify(payload) : undefined,
-    });
+    let upstream;
+    try {
+      upstream = await fetch(p.base + rel + url.search, {
+        method: request.method,
+        headers: { "Content-Type": "application/json", ...auth },
+        body: payload ? JSON.stringify(payload) : undefined,
+      });
+    } catch (e) {
+      return text("Upstream unreachable", 502);
+    }
 
-    return new Response(upstream.body, {
-      status: upstream.status,
-      headers: {
-        ...CORS,
-        "Content-Type": upstream.headers.get("Content-Type") || "application/json",
-      },
-    });
+    const headers = new Headers(cors.headers);
+    headers.set("Content-Type", upstream.headers.get("Content-Type") || "application/json");
+    for (const [k, v] of upstream.headers) if (PASS_HEADERS.test(k)) headers.set(k, v);
+
+    return new Response(upstream.body, { status: upstream.status, headers });
   },
 };
