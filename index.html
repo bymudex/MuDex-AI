@@ -38,7 +38,7 @@
       url: px('openrouter') + '/chat/completions', base: px('openrouter'),
       note: 'موديلات مجانية متعددة (الأسماء المنتهية بـ :free).',
       pick: /llama.*70b.*:free|gpt-oss.*:free|:free/i,
-      models: { quick: ['meta-llama/llama-3.3-70b-instruct:free'], default: ['meta-llama/llama-3.3-70b-instruct:free'], complex: ['meta-llama/llama-3.3-70b-instruct:free'] } },
+      models: { quick: ['openai/gpt-oss-20b:free', 'meta-llama/llama-3.3-70b-instruct:free', 'openrouter/free'], default: ['openai/gpt-oss-120b:free', 'meta-llama/llama-3.3-70b-instruct:free', 'openrouter/free'], complex: ['openai/gpt-oss-120b:free', 'meta-llama/llama-3.3-70b-instruct:free', 'openrouter/free'] } },
     huggingface: { label: 'Hugging Face', link: 'https://huggingface.co/settings/tokens', maxOut: 8000,
       url: px('huggingface') + '/chat/completions', base: px('huggingface'),
       note: 'رصيد مجاني شهري محدود.',
