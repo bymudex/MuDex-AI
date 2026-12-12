@@ -883,6 +883,12 @@ textarea.f{min-height:96px; resize:vertical; line-height:1.6}
 #gModal p{margin:0 0 14px;color:var(--muted);font-size:14px;line-height:1.7}
 #gModal .gme img{width:64px;height:64px;border-radius:50%;margin:0 auto 8px;display:block}
 #gModal .gslot{display:flex;justify-content:center;min-height:44px;margin:6px 0 14px}
+#gModal .gslot,#gModal .gslot iframe,#gModal .gslot>div{color-scheme:light;background:transparent!important}
+#gModal .gslot{border-radius:999px;overflow:hidden}
+*,*::before,*::after{-webkit-tap-highlight-color:transparent!important;-webkit-touch-callout:none}
+*:focus,*:focus-visible,*:active{outline:0!important}
+button,a,[role=button],[role=tab],label,.tab,.btn,summary,select{-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent!important}
+button:focus,a:focus,select:focus{box-shadow:none}
 </style>
 
 <div id="splash" aria-hidden="true"><svg class="sp-logo" viewBox="0 0 48 48"><path d="M10 4h28a7 7 0 0 1 7 7v19a7 7 0 0 1-7 7H27l-8.5 7.5V37H10a7 7 0 0 1-7-7V11a7 7 0 0 1 7-7z" fill="var(--fg)"/><path d="M22 11C23.3 17.3 25.6 19.6 32 21C25.6 22.4 23.3 24.7 22 31C20.7 24.7 18.4 22.4 12 21C18.4 19.6 20.7 17.3 22 11z" fill="var(--bg)"/><path class="sp-spark" d="M35 8C35.4 10.6 36.4 11.6 39 12C36.4 12.4 35.4 13.4 35 16C34.6 13.4 33.6 12.4 31 12C33.6 11.6 34.6 10.6 35 8z" fill="var(--accent)"/></svg><div class="sp-word">MuDex<i>AI</i></div><div class="sp-bar"><b></b></div></div>
@@ -3677,7 +3683,7 @@ function cutChips(box,ta,list){ list.forEach(function(t){ var b=document.createE
     loadG().then(function(){
       if(!inited){ google.accounts.id.initialize({client_id:CID,callback:onCred,auto_select:false,cancel_on_tap_outside:true}); inited=true }
       msg.textContent=''; var slot=modal.querySelector('#gSlot'); if(!slot) return;
-      google.accounts.id.renderButton(slot,{theme:'outline',size:'large',shape:'pill',text:'continue_with',locale:'ar',width:Math.max(200,Math.min(280,innerWidth-90))});
+      google.accounts.id.renderButton(slot,{theme:(document.documentElement.getAttribute('data-theme')==='light'||(document.documentElement.getAttribute('data-theme')!=='dark'&&!matchMedia('(prefers-color-scheme: dark)').matches))?'outline':'filled_black',size:'large',shape:'pill',text:'continue_with',locale:'ar',width:Math.max(200,Math.min(280,innerWidth-90))});
     }).catch(function(){ msg.textContent='تعذّر تحميل خدمة Google. تأكد من الإنترنت وحاول مرة أخرى.' });
   }
   btn.onclick=function(){ open() }; paint();
