@@ -1010,6 +1010,11 @@ textarea.f{min-height:96px; resize:vertical; line-height:1.6}
       <div id="fxWork" hidden>
         <div class="pic-out"><canvas id="fxCv" style="display:block;width:100%;height:auto;border-radius:14px;border:1px solid var(--line);background:repeating-conic-gradient(#8885 0 25%,transparent 0 50%) 0 0/18px 18px;touch-action:manipulation"></canvas></div>
         <div class="row"><button type="button" class="btn" id="fxPlay">▶ معاينة</button><button type="button" class="btn primary" id="fxRec">سجّل النتيجة</button><button type="button" class="btn" id="fxStop" hidden>إيقاف</button><button type="button" class="btn" id="fxPng">لقطة PNG</button></div>
+        <div class="pbox" style="margin:10px 0"><label for="fxPrompt">اكتب ما تريده</label>
+          <textarea class="f" id="fxPrompt" rows="2" placeholder="مثال: احذف الخلفية وضع كروما أخضر، أو: اترك الشخصية فقط بخلفية سوداء، أو: احذف الخلفية الزرقاء"></textarea>
+          <div class="row" id="fxChips" style="margin-top:6px;gap:6px"></div>
+          <div class="row" style="margin-top:6px"><button type="button" class="btn" id="fxApply">طبّق على المعاينة</button><button type="button" class="btn" id="fxManual">⚙ تحكم يدوي</button></div>
+          <p class="note" id="fxPlan"></p></div>
         <label for="fxMode">طريقة القص</label>
         <select id="fxMode"><option value="color">بلون الخلفية (الأنمي والخلفيات الموحدة)</option><option value="grow">تتبّع المساحة (خلفية متدرجة كالسماء، والخطوط تحمي الشخصية)</option><option value="ai">ذكاء اصطناعي (للأشخاص الحقيقيين)</option></select>
         <div id="fxColorBox">
@@ -1035,11 +1040,16 @@ textarea.f{min-height:96px; resize:vertical; line-height:1.6}
 
     <div class="card" id="bgCard" style="margin-top:14px">
       <h2>قص خلفية الصور</h2>
-      <p class="sub">ارفع صورة (شخص، منتج، شعار، شخصية) وسيفصل الجسم الأساسي عن الخلفية بالذكاء الاصطناعي ويعطيك صورة بخلفية شفافة، أو بأي لون أو صورة تختارها. أول مرة يحمّل النموذج (BiRefNet) من الإنترنت وهو كبير، ثم يُحفظ في المتصفح ولا يحمّله مرة أخرى. أسرع على الأجهزة التي تدعم WebGPU.</p>
+      <p class="sub">ارفع صورة (شخص، منتج، شعار، شخصية) وسيفصل الجسم الأساسي عن الخلفية بالذكاء الاصطناعي ويعطيك صورة بخلفية شفافة، أو بأي لون أو صورة تختارها. أول مرة يحمّل النموذج من الإنترنت وهو كبير، ثم يُحفظ في المتصفح ولا يحمّله مرة أخرى. أسرع على الأجهزة التي تدعم WebGPU.</p>
       <input type="file" id="bgFile" accept="image/*" hidden>
       <div class="row" style="margin-top:0"><button type="button" class="btn primary" id="bgPick">📎 اختر صورة</button><span class="note" id="bgName"></span></div>
       <div id="bgWork" hidden>
         <div class="pic-out"><canvas id="bgCv" style="display:block;width:100%;height:auto;border-radius:14px;border:1px solid var(--line);background:repeating-conic-gradient(#8885 0 25%,transparent 0 50%) 0 0/18px 18px"></canvas></div>
+        <div class="pbox" style="margin:10px 0"><label for="bgPrompt">اكتب ما تريده</label>
+          <textarea class="f" id="bgPrompt" rows="2" placeholder="مثال: احذف الخلفية وخلّها شفافة، أو: ضع خلفية زرقاء مع ظل ناعم، أو: اترك الشخص فقط بخلفية بيضاء"></textarea>
+          <div class="row" id="bgChips" style="margin-top:6px;gap:6px"></div>
+          <div class="row" style="margin-top:6px"><button type="button" class="btn" id="bgManual">⚙ تحكم يدوي</button></div>
+          <p class="note" id="bgPlan"></p></div>
         <div class="grid3">
           <div><label for="bgMode">طريقة القص</label><select id="bgMode"><option value="ai" selected>ذكاء اصطناعي (الأقوى)</option><option value="color">بلون الخلفية (بلا إنترنت)</option></select></div>
           <div><label for="bgBg">الخلفية الجديدة</label><select id="bgBg"><option value="trans" selected>شفافة</option><option value="white">أبيض</option><option value="black">أسود</option><option value="green">كروما أخضر</option><option value="blue">كروما أزرق</option><option value="custom">لون مخصص</option><option value="img">صورة</option></select></div>
@@ -3026,6 +3036,50 @@ async function vGo(){
   }finally{ vBusy(false); V.ctl=null; }
 }
 
+/* ---------- smart cutout: prompt parser + background analysis ---------- */
+var CUT_COLS=[['ازرق|زرقاء|\\bblue\\b','#1e66d0'],['اخضر|خضراء|\\bgreen\\b','#1fa34a'],['احمر|حمراء|\\bred\\b','#e53935'],['اصفر|صفراء|\\byellow\\b','#f5c518'],['برتقال|\\borange\\b','#fb8c00'],['وردي|زهري|\\bpink\\b','#ec6aa5'],['بنفسج|موف|\\bpurple\\b','#8e44ad'],['رمادي|\\bgr[ae]y\\b','#808080'],['بني|\\bbrown\\b','#7b4a2b'],['ذهبي|\\bgold\\b','#d4af37'],['سماوي|تركواز|\\bcyan\\b','#18b7c9'],['كحلي|\\bnavy\\b','#14213d'],['ابيض|بيضاء|\\bwhite\\b','#ffffff'],['اسود|سوداء|\\bblack\\b','#000000']];
+function cutFindCol(t){ var best=null,bi=1e9; CUT_COLS.forEach(function(c){ var m=new RegExp(c[0]).exec(t); if(m&&m.index<bi){ bi=m.index; best=c[1] } }); return best }
+function cutParse(txt){
+  var s=String(txt||'').toLowerCase().replace(/[ً-ْـ]/g,'').replace(/[أإآ]/g,'ا').replace(/ى/g,'ي').replace(/ة/g,'ه');
+  var o={mode:'auto',bg:null,col:null,key:null,shadow:false,feather:null,shrink:null,fmt:null,person:false};
+  var rm=/(?:احذف|شيل|ازل|امسح|ازاله|قص|remove|delete|cut)\s+(?:ال)?(?:خلفيه|background)\s+(?:ال)?([^\s،,.]+)/.exec(s);
+  if(rm){ var kc=cutFindCol(rm[1]); if(kc){ o.key=kc; o.mode='color'; s=s.replace(rm[0],' ') } }
+  if(/كروما|chroma|green\s*screen/.test(s)) o.bg=/ازرق|blue/.test(s)?'blue':'green';
+  else if(/شفاف|transparent|بدون خلفيه|no background/.test(s)) o.bg='trans';
+  else if((/كخلفيه|خلفيه\s*(?:جديده\s*)?(?:من\s*)?(?:صوره|image|photo)|as (?:the )?background/.test(s))&&/صوره|image|photo/.test(s)) o.bg='img';
+  else { var c=cutFindCol(s); if(c){ o.bg=c==='#ffffff'?'white':c==='#000000'?'black':'custom'; if(o.bg==='custom') o.col=c } }
+  if(/ظل|shadow/.test(s)) o.shadow=true;
+  if(/ناعم|smooth|soft/.test(s)) o.feather=3; else if(/حاد|sharp|crisp/.test(s)) o.feather=0;
+  if(/هاله|halo|نظيف|clean/.test(s)) o.shrink=2;
+  if(/jpe?g/.test(s)) o.fmt='jpg'; else if(/webp/.test(s)) o.fmt='webp'; else if(/\bpng\b/.test(s)) o.fmt='png';
+  o.person=/شخص|انسان|ناس|وجه|person|people|portrait|human|منتج|product/.test(s);
+  if(!o.key){
+    if(/تدرج|سماء|gradient|sky/.test(s)) o.mode='grow';
+    else if(/انمي|كرتون|anime|cartoon|لون موحد|خلفيه موحده|solid/.test(s)) o.mode='color';
+    else if(o.person||/ذكاء|\bai\b/.test(s)) o.mode='ai';
+  }
+  return o;
+}
+function cutDesc(o,mode){
+  var M={ai:'ذكاء اصطناعي',color:'قص بلون الخلفية',grow:'تتبّع المساحة'}, B={trans:'خلفية شفافة',white:'خلفية بيضاء',black:'خلفية سوداء',green:'كروما خضراء',blue:'كروما زرقاء',custom:'خلفية بلون '+(o.col||''),img:'خلفية من صورة (اختر الصورة من الزر)'};
+  var a=['الطريقة: '+(M[mode]||mode)+(o.mode==='auto'?' (اخترتها تلقائيًا من تحليل الصورة)':''), B[o.bg||'trans']||''];
+  if(o.key) a.push('حذف لون الخلفية المحدد'); if(o.shadow) a.push('ظل ناعم'); if(o.feather===3) a.push('حواف ناعمة'); if(o.feather===0) a.push('حواف حادة'); if(o.shrink) a.push('تنظيف الهالة');
+  return a.filter(Boolean).join(' · ');
+}
+function analyzeBorder(c){
+  try{
+    var w=64,h=64,t=document.createElement('canvas'); t.width=w; t.height=h; var x=t.getContext('2d',{willReadFrequently:true}); x.drawImage(c,0,0,w,h);
+    var d=x.getImageData(0,0,w,h).data, pts=[],i; function g(px,py){ var p=(py*w+px)*4; pts.push([d[p],d[p+1],d[p+2]]) }
+    for(i=0;i<w;i++) g(i,0); for(i=0;i<h;i++) g(w-1,i); for(i=w-1;i>=0;i--) g(i,h-1); for(i=h-1;i>=0;i--) g(0,i);
+    var med=[0,1,2].map(function(k){ var a=pts.map(function(p){return p[k]}).sort(function(m,n){return m-n}); return a[a.length>>1] });
+    function dist(a,b){ return Math.sqrt((a[0]-b[0])*(a[0]-b[0])+(a[1]-b[1])*(a[1]-b[1])+(a[2]-b[2])*(a[2]-b[2])) }
+    var near=0,df=0; pts.forEach(function(p,k){ if(dist(p,med)<38) near++; df+=dist(p,pts[(k+1)%pts.length]) });
+    return {uniform:near/pts.length>0.92,smooth:df/pts.length<14,key:med};
+  }catch(e){ return {uniform:false,smooth:false,key:[0,177,64]} }
+}
+function cutHex(c){ return '#'+c.map(function(v){return ('0'+Math.round(v).toString(16)).slice(-2)}).join('') }
+function cutChips(box,ta,list){ list.forEach(function(t){ var b=document.createElement('button'); b.type='button'; b.className='btn'; b.style.cssText='font-size:12px;padding:4px 10px;min-height:0'; b.textContent=t; b.onclick=function(){ ta.value=t; ta.focus() }; box.appendChild(b) }) }
+
 /* ---------- video background removal ---------- */
 (function(){
   var F={url:'',W:0,H:0,key:[0,177,64],auto:true,run:false,rec:false,ctl:null,bgImg:null,seg:null,aiRes:null,ac:null,msrc:null,blob:null,outUrl:'',dist:null,bg:null,stack:null,lastT:-1,busyFrame:false};
@@ -3148,6 +3202,24 @@ async function vGo(){
     vid.onerror=function(){ st('تعذّر قراءة هذا الفيديو. جرّب MP4.',1) };
     vid.src=F.url; vid.load();
   };
+
+  /* --- prompt --- */
+  var fxPr=$('#fxPrompt'), fxMan=[$('#fxMode').previousElementSibling,$('#fxMode'),$('#fxBg').parentElement];
+  fxMan.forEach(function(e){ e.hidden=true });
+  cutChips($('#fxChips'),fxPr,['احذف الخلفية وضع كروما أخضر','اترك الشخصية فقط بخلفية سوداء','احذف الخلفية الزرقاء','خلفية سماء متدرجة احذفها']);
+  $('#fxManual').onclick=function(){ var h=!fxMan[1].hidden; fxMan.forEach(function(e){ e.hidden=h }); this.textContent=h?'⚙ تحكم يدوي':'إخفاء التحكم اليدوي' };
+  function fxFire(el){ el.dispatchEvent(new Event('change')) }
+  function applyP(){
+    var pr=fxPr.value.trim(), man=!fxMan[1].hidden; if(man&&!pr) return;
+    var o=cutParse(pr), an=F.W?analyzeBorder(src):null, mode=o.mode;
+    if(mode==='auto') mode=an?(an.uniform?'color':(an.smooth?'grow':'ai')):'color';
+    if(mode!==F.lastMode||o.key){ F.auto=!o.key; F.lastMode=mode }
+    $('#fxMode').value=mode; fxFire($('#fxMode'));
+    if(o.key&&!(an&&an.uniform)){ F.key=hex2rgb(o.key); F.auto=false; $('#fxKey').value=o.key } else if(o.key) F.auto=true;
+    var bg=o.bg||'green'; $('#fxBg').value=bg; if(bg==='custom') $('#fxBgCol').value=o.col; fxFire($('#fxBg'));
+    $('#fxPlan').textContent='فهمت: '+cutDesc(o,mode); redraw();
+  }
+  $('#fxApply').onclick=applyP;
   /* --- preview --- */
   $('#fxPlay').onclick=function(){
     if(F.rec) return;
@@ -3173,6 +3245,7 @@ async function vGo(){
   });
   $('#fxPng').onclick=function(){ if(!F.W){ return } cv.toBlob(function(b){ if(b) saveFile('mudex-frame.png',b) },'image/png') };
   /* --- record --- */
+  var _fxPlay=$('#fxPlay').onclick; $('#fxPlay').onclick=function(){ if(!F.run&&!F.rec) applyP(); return _fxPlay.apply(this,arguments) };
   $('#fxStop').onclick=function(){ if(F.ctl) F.ctl.abort() };
   var recRealtime=async function(){
     if(F.rec||!vid.videoWidth) return;
@@ -3258,7 +3331,7 @@ async function vGo(){
     st('✓ تم قص الخلفية بدقة إطار بإطار ('+W+'×'+H+', '+fps+' إطار/ث)'+(aud?'':' · بدون صوت'),0,100); return 'done';
   }
   $('#fxRec').onclick=async function(){
-    if(F.rec||!vid.videoWidth) return;
+    if(F.rec||!vid.videoWidth) return; applyP();
     var can=$('#fxBg').value!=='trans'&&$('#fxFmt').value==='mp4'&&window.VideoEncoder&&window.VideoFrame;
     if(can){
       F.run=false; vid.pause(); await raf(); F.rec=true; F.ctl=new AbortController();
@@ -3301,7 +3374,7 @@ async function vGo(){
     })().catch(function(e){ segP=null; throw e });
     return segP;
   }
-  async function aiCut(){
+  async function aiCutMain(){
     st('أجهّز نموذج الذكاء الاصطناعي…',0,3); dlp=0;
     var S=await getSeg(); st('أفصل الجسم عن الخلفية… (قد تأخذ 10–40 ثانية على الموبايل)',0,88);
     await new Promise(function(r){ setTimeout(r,60) });
@@ -3315,9 +3388,51 @@ async function vGo(){
     for(var i=0;i<n;i++) d[i*4+3]=m[i*ch];
     x.putImageData(id,0,0); return c;
   }
+
+  var SZ=(navigator.maxTouchPoints>0||Math.min(innerWidth,innerHeight)<700)?768:1024, wk=null, wkP=null, pend=null;
+  var WSRC="var T=null,model=null,proc=null;function post(m,t){self.postMessage(m,t||[])}"+
+  "self.onmessage=async function(e){var d=e.data;try{"+
+  "if(d.t==='load'){T=await import(d.tjs);try{T.env.allowLocalModels=false}catch(x){}var last=null,dts=['q8','fp32'];"+
+  "for(var i=0;i<dts.length;i++){try{model=await T.AutoModel.from_pretrained(d.mid,{config:{model_type:'custom'},device:'wasm',dtype:dts[i],progress_callback:function(x){if(x&&x.status==='progress')post({t:'prog',p:x.progress})}});"+
+  "proc=await T.AutoProcessor.from_pretrained(d.mid,{config:d.cfg});post({t:'ready'});return}catch(err){last=err}}throw last||new Error('model')}"+
+  "if(d.t==='run'){var image=await T.RawImage.fromBlob(d.blob);var inp=await proc(image);var res=await model({input:inp.pixel_values});var out=res.output||res[Object.keys(res)[0]];"+
+  "var mask=await T.RawImage.fromTensor(out[0].mul(255).to('uint8')).resize(image.width,image.height);var buf=mask.data.slice();post({t:'done',w:image.width,h:image.height,ch:mask.channels||1,data:buf},[buf.buffer])}"+
+  "}catch(err){post({t:'err',m:String(err&&err.message||err)})}};";
+  function resetWorker(){ try{ wk&&wk.terminate() }catch(e){} wk=null; wkP=null; pend=null }
+  function getWorker(){
+    if(wkP) return wkP;
+    var cfg={do_normalize:true,do_pad:false,do_rescale:true,do_resize:true,image_mean:[0.5,0.5,0.5],feature_extractor_type:'ImageFeatureExtractor',image_std:[1,1,1],resample:2,rescale_factor:0.00392156862745098,size:{width:SZ,height:SZ}};
+    wkP=new Promise(function(res,rej){
+      try{ wk=new Worker(URL.createObjectURL(new Blob([WSRC],{type:'text/javascript'})),{type:'module'}) }catch(e){ return rej(new Error('worker')) }
+      wk.onerror=function(){ var er=new Error('worker'); rej(er); if(pend){ pend.rej(er); pend=null } };
+      wk.onmessage=function(e){ var d=e.data;
+        if(d.t==='prog'){ dlp=Math.max(dlp,d.p||0); st(dlp>=99?'أجهّز النموذج على جهازك (لحظات)…':'أحمّل النموذج (مرة واحدة فقط)… '+Math.round(dlp)+'%',0,3+dlp*0.8) }
+        else if(d.t==='ready') res(true);
+        else if(d.t==='done'&&pend){ pend.res(d); pend=null }
+        else if(d.t==='err'){ var er=new Error(d.m); if(pend){ pend.rej(er); pend=null } else rej(er) } };
+      wk.postMessage({t:'load',tjs:TJS,mid:MID,cfg:cfg});
+    });
+    wkP.catch(function(){ wkP=null });
+    return wkP;
+  }
+  async function aiCut(){
+    st('أجهّز نموذج الذكاء الاصطناعي…',0,3); dlp=0;
+    var blob=await toBlob(I.src,'image/png'), d, tk=0;
+    try{
+      await wt(getWorker(),320000,'انتهت مهلة تحميل النموذج');
+      var t0=Date.now(); tk=setInterval(function(){ st('أفصل الجسم عن الخلفية… '+Math.round((Date.now()-t0)/1000)+' ث (الموقع شغّال، لا تغلق الصفحة)',0,88) },500);
+      d=await wt(new Promise(function(res,rej){ pend={res:res,rej:rej}; wk.postMessage({t:'run',blob:blob}) }),240000,'انتهت مهلة المعالجة');
+    }catch(e){ clearInterval(tk); resetWorker(); if(String(e&&e.message)==='worker') return aiCutMain(); throw e }
+    clearInterval(tk);
+    var W=I.src.width, H=I.src.height; if(d.w!==W||d.h!==H) throw new Error('size');
+    var c=document.createElement('canvas'); c.width=W; c.height=H; var x=c.getContext('2d'); x.drawImage(I.src,0,0);
+    var id=x.getImageData(0,0,W,H), px=id.data, m=d.data, ch=d.ch||1, n=W*H;
+    for(var i=0;i<n;i++){ var v=m[i*ch]; px[i*4+3]=v<28?0:v>228?255:Math.round((v-28)*255/200) }
+    x.putImageData(id,0,0); return c;
+  }
   function colorCut(){
     var c=document.createElement('canvas'); c.width=I.src.width; c.height=I.src.height; c.getContext('2d').drawImage(I.src,0,0);
-    peRemoveBg(c,{tolerance:+$('#bgTol').value}); return c;
+    peRemoveBg(c,{tolerance:+$('#bgTol').value,color:I.key||undefined}); return c;
   }
   function refine(c){
     var f=+$('#bgFeather').value, sh=+$('#bgShrink').value, W=c.width, H=c.height, o=document.createElement('canvas'); o.width=W; o.height=H; var x=o.getContext('2d');
@@ -3358,8 +3473,26 @@ async function vGo(){
     try{ I.src=await loadFile(f); I.cut=null; I.showOrig=false; I.name=f.name; $('#bgName').textContent=f.name; $('#bgWork').hidden=false; $('#bgSave').disabled=true; $('#bgOrig').textContent='عرض الأصل'; st('',0,null); redraw() }
     catch(e){ st('تعذّر قراءة هذه الصورة. جرّب JPG أو PNG.',1) }
   };
+
+  var bgPr=$('#bgPrompt'), bgMan=[$('#bgMode').parentElement,$('#bgBg').parentElement];
+  bgMan.forEach(function(e){ e.hidden=true });
+  cutChips($('#bgChips'),bgPr,['احذف الخلفية وخلّها شفافة','ضع خلفية بيضاء مع ظل ناعم','اترك الشخص فقط بخلفية زرقاء','احذف الخلفية الخضراء']);
+  $('#bgManual').onclick=function(){ var h=!bgMan[0].hidden; bgMan.forEach(function(e){ e.hidden=h }); this.textContent=h?'⚙ تحكم يدوي':'إخفاء التحكم اليدوي' };
+  function fire(el){ el.dispatchEvent(new Event('change')) }
+  function applyImgPrompt(){
+    var pr=bgPr.value.trim(), man=!bgMan[0].hidden; I.key=null;
+    if(man&&!pr) return;
+    var o=cutParse(pr), an=analyzeBorder(I.src), mode=o.mode==='grow'?'ai':o.mode;
+    if(mode==='auto') mode=an.uniform?'color':'ai';
+    $('#bgMode').value=mode; fire($('#bgMode')); I.key=(o.key&&!an.uniform)?cutHex(peHex(o.key)||[0,0,0]):null;
+    var bg=o.bg||'trans'; $('#bgBg').value=bg; if(bg==='custom') $('#bgCol').value=o.col; fire($('#bgBg'));
+    if(bg!=='trans'&&$('#bgFmt').value==='png'&&o.fmt==null){} 
+    if(o.fmt) $('#bgFmt').value=o.fmt;
+    $('#bgShadow').checked=!!o.shadow; ['bgFeather','bgShrink'].forEach(function(id,k){ var v=k?o.shrink:o.feather, e=$('#'+id); e.value=v==null?(k?0:1):v; e.dispatchEvent(new Event('input')) });
+    $('#bgPlan').textContent='فهمت: '+cutDesc(o,mode);
+  }
   $('#bgRun').onclick=async function(){
-    if(I.busy||!I.src) return; I.busy=true; this.disabled=true; I.showOrig=false; $('#bgOrig').textContent='عرض الأصل';
+    if(I.busy||!I.src) return; applyImgPrompt(); I.busy=true; this.disabled=true; I.showOrig=false; $('#bgOrig').textContent='عرض الأصل';
     try{
       if($('#bgMode').value==='ai'){
         try{ I.cut=await aiCut() }
