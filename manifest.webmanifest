@@ -7,7 +7,7 @@
  "display": "standalone",
  "orientation": "portrait",
  "lang": "ar",
- "dir": "rtl",
+ "dir": "auto",
  "background_color": "#12181d",
  "theme_color": "#12181d",
  "icons": [
