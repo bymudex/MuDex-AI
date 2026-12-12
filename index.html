@@ -1002,7 +1002,15 @@ textarea.f{min-height:96px; resize:vertical; line-height:1.6}
   </section>
 
   <section class="panel" id="p-vfx" role="tabpanel" hidden>
-    <div class="card">
+    <div class="card" id="fxHub">
+      <h2>قص وتحسين الصور والفيديو</h2>
+      <p class="sub">أداة واحدة لكل شيء: قص خلفية الفيديو، قص خلفية الصور، ورفع جودة الاثنين. اختر ما تريد، أو اختر ملفًا مباشرة وسأفتح له الأداة المناسبة.</p>
+      <div class="row" style="margin-top:0;gap:6px"><button type="button" class="btn primary" id="hubVid" aria-pressed="true">🎬 قص الفيديو</button><button type="button" class="btn" id="hubImg" aria-pressed="false">🖼 قص الصور</button><button type="button" class="btn" id="hubUp" aria-pressed="false">✨ رفع الجودة</button></div>
+      <input type="file" id="hubFile" accept="image/*,video/*" hidden>
+      <div class="row"><button type="button" class="btn" id="hubPick">📎 اختر صورة أو فيديو</button></div>
+    </div>
+
+    <div class="card" id="fxCard" style="margin-top:14px">
       <h2>قص خلفية الفيديو</h2>
       <p class="sub">ارفع مشهدًا (أنمي أو أي فيديو)، وسيحذف الخلفية ويضع مكانها لون كروما أو أي خلفية تختارها، ثم يسجّل الناتج كفيديو جديد بصوته.</p>
       <input type="file" id="fxFile" accept="video/*" hidden>
@@ -1063,6 +1071,28 @@ textarea.f{min-height:96px; resize:vertical; line-height:1.6}
         <div class="row"><button type="button" class="btn primary" id="bgRun">قص الخلفية</button><button type="button" class="btn" id="bgSave" disabled>حفظ الصورة</button><button type="button" class="btn" id="bgOrig">عرض الأصل</button></div>
         <div class="bar" id="bgBarBox" hidden style="margin-top:12px"><i id="bgBar" style="width:0%"></i></div>
         <p class="status" id="bgSt" aria-live="polite"></p>
+      </div>
+    </div>
+
+    <div class="card" id="upCard" style="margin-top:14px;display:none">
+      <h2>رفع جودة الصور والفيديو</h2>
+      <p class="sub">ارفع صورة أو فيديو وسأكبّره بدقة أعلى مع تحسين الحدة. المعالجة كلها داخل متصفحك ولا يُرفع شيء لأي موقع. هذا تكبير وتحسين كلاسيكي، ولا يخترع تفاصيل جديدة مثل نماذج الذكاء الاصطناعي، فأفضل نتيجة تكون مع مصدر واضح أصلًا.</p>
+      <input type="file" id="upFile" accept="image/*,video/*" hidden>
+      <div class="row" style="margin-top:0"><button type="button" class="btn primary" id="upPick">📎 اختر صورة أو فيديو</button><span class="note" id="upName"></span></div>
+      <div id="upWork" hidden>
+        <div class="pic-out"><canvas id="upCv" style="display:block;width:100%;height:auto;border-radius:14px;border:1px solid var(--line);background:#222"></canvas></div>
+        <input type="range" id="upSplit" min="0" max="100" value="50" style="width:100%" hidden aria-label="مقارنة الأصل بالنتيجة">
+        <p class="note" id="upInfo"></p>
+        <div class="grid3">
+          <div><label for="upScale">التكبير</label><select id="upScale"><option value="2" selected>×2</option><option value="3">×3</option><option value="4">×4</option></select></div>
+          <div id="upFmtBox"><label for="upFmt">صيغة الصورة</label><select id="upFmt"><option value="png" selected>PNG</option><option value="jpg">JPG</option><option value="webp">WebP</option></select></div>
+          <div id="upVFmtBox" hidden><label for="upVFmt">صيغة الفيديو</label><select id="upVFmt"><option value="mp4" selected>MP4</option><option value="webm">WebM</option></select></div>
+        </div>
+        <label for="upSharp">الحدة <b id="upSharpV"></b></label><input type="range" id="upSharp" min="0" max="100" value="40" style="width:100%">
+        <div class="row"><button type="button" class="btn primary" id="upRun">ارفع الجودة</button><button type="button" class="btn" id="upStop" hidden>إيقاف</button><button type="button" class="btn" id="upSave" disabled>حفظ</button></div>
+        <div class="bar" id="upBarBox" hidden style="margin-top:12px"><i id="upBar" style="width:0%"></i></div>
+        <p class="status" id="upSt" aria-live="polite"></p>
+        <div class="pic-out" id="upOutBox" hidden><video id="upOut" controls playsinline style="display:block;width:100%;border-radius:14px;border:1px solid var(--line);background:#222"></video></div>
       </div>
     </div>
   </section>
@@ -3518,6 +3548,202 @@ function cutChips(box,ta,list){ list.forEach(function(t){ var b=document.createE
   };
 })();
 
+/* ---------- upscale (images + video) ---------- */
+(function(){
+  var U={kind:'',file:null,url:'',img:null,out:null,blob:null,outUrl:'',ctl:null,busy:false,split:.5,W:0,H:0,k:1,ac:null,msrc:null};
+  var cv=$('#upCv'), cx=cv.getContext('2d');
+  var vid=document.createElement('video'); vid.playsInline=true; vid.setAttribute('playsinline',''); vid.preload='auto'; vid.muted=true; vid.style.cssText='position:fixed;left:-9999px;top:0;width:2px;height:2px;opacity:0;pointer-events:none'; document.body.appendChild(vid);
+  function st(t,bad,pct){ var s=$('#upSt'); s.textContent=t; s.className='status'+(bad?' bad':''); if(typeof pct==='number'){ $('#upBarBox').hidden=false; $('#upBar').style.width=Math.max(0,Math.min(100,pct))+'%' } }
+  function sleep(ms){ return new Promise(function(r){ setTimeout(r,ms) }) }
+  function mk(w,h){ var c=document.createElement('canvas'); c.width=w; c.height=h; return c }
+  function amount(){ return (+$('#upSharp').value)/100 }
+  function sh(){ $('#upSharpV').textContent=$('#upSharp').value+'%' } $('#upSharp').oninput=sh; sh();
+
+  /* target size: respects a pixel budget so the browser does not run out of memory */
+  function target(w,h,s,maxArea,maxSide,even){
+    var k=s; while(k>1&&(w*k*h*k>maxArea||Math.max(w,h)*k>maxSide)) k-=.5; if(k<1) k=1;
+    var W=Math.round(w*k), H=Math.round(h*k); if(even){ W-=W%2; H-=H%2 } return [Math.max(2,W),Math.max(2,H),k];
+  }
+  /* high-quality enlargement in 2x steps */
+  function upTo(src,sw,sh2,W,H){
+    var cur=src, cw=sw, ch=sh2;
+    while(cw<W||ch<H){
+      var nw=Math.min(W,cw*2), nh=Math.min(H,ch*2), c=mk(nw,nh), x=c.getContext('2d'); x.imageSmoothingEnabled=true; x.imageSmoothingQuality='high'; x.drawImage(cur,0,0,cw,ch,0,0,nw,nh); cur=c; cw=nw; ch=nh;
+    }
+    if(cur===src){ var c2=mk(W,H), x2=c2.getContext('2d'); x2.imageSmoothingQuality='high'; x2.drawImage(src,0,0,W,H); cur=c2 }
+    return cur;
+  }
+  /* sharpen sc into dc, in horizontal bands so big images stay light on memory */
+  async function sharpen(sc,dc,amt,yieldOften){
+    var w=sc.width, h=sc.height, sx=sc.getContext('2d',{willReadFrequently:true}), dx=dc.getContext('2d'), k=amt*.75, B=256, row=w*4;
+    if(k<.001){ dx.drawImage(sc,0,0); return }
+    for(var y0=0,n=0;y0<h;y0+=B,n++){
+      var ya=Math.max(0,y0-1), yb=Math.min(h,y0+B+1), bh=yb-ya, id=sx.getImageData(0,ya,w,bh), s=id.data, out=dx.createImageData(w,bh), d=out.data; d.set(s);
+      var r0=y0-ya, r1=Math.min(y0+B,h)-ya, a=1+4*k;
+      for(var y=r0;y<r1;y++){ var gy=y+ya; if(gy===0||gy===h-1) continue;
+        for(var x=1;x<w-1;x++){ var i=y*row+x*4;
+          d[i]=s[i]*a-k*(s[i-4]+s[i+4]+s[i-row]+s[i+row]);
+          d[i+1]=s[i+1]*a-k*(s[i-3]+s[i+5]+s[i+1-row]+s[i+1+row]);
+          d[i+2]=s[i+2]*a-k*(s[i-2]+s[i+6]+s[i+2-row]+s[i+2+row]);
+        }
+      }
+      dx.putImageData(out,0,ya,0,r0,w,r1-r0);
+      if(yieldOften&&n%3===2) await sleep(0);
+    }
+  }
+
+  /* ---- preview ---- */
+  function paint(){
+    if(U.kind==='image'&&U.img){
+      var W=U.out?U.out.width:U.img.naturalWidth, H=U.out?U.out.height:U.img.naturalHeight, pw=Math.min(1400,W), ph=Math.max(1,Math.round(pw*H/W));
+      cv.width=pw; cv.height=ph; cx.imageSmoothingQuality='high';
+      if(U.out){ cx.drawImage(U.out,0,0,pw,ph); var sx=Math.round(pw*U.split); cx.save(); cx.beginPath(); cx.rect(0,0,sx,ph); cx.clip(); cx.drawImage(U.img,0,0,pw,ph); cx.restore();
+        cx.fillStyle='#fff'; cx.fillRect(sx-1,0,2,ph); cx.font='bold '+Math.max(12,pw/50)+'px sans-serif'; cx.fillStyle='rgba(0,0,0,.6)'; cx.fillRect(6,6,pw/9,pw/32); cx.fillRect(pw-6-pw/9,6,pw/9,pw/32); cx.fillStyle='#fff'; cx.textBaseline='top'; cx.fillText('الأصل',12,8); cx.textAlign='right'; cx.fillText('الناتج',pw-12,8); cx.textAlign='left'; }
+      else cx.drawImage(U.img,0,0,pw,ph);
+    } else if(U.kind==='video'&&vid.videoWidth){
+      var vw=vid.videoWidth, vh=vid.videoHeight, p=Math.min(1280,vw); cv.width=p; cv.height=Math.round(p*vh/vw); cx.drawImage(vid,0,0,cv.width,cv.height);
+    }
+  }
+  $('#upSplit').oninput=function(){ U.split=this.value/100; paint() };
+  function info(){
+    var w=U.kind==='image'?U.img.naturalWidth:vid.videoWidth, h=U.kind==='image'?U.img.naturalHeight:vid.videoHeight; if(!w) return;
+    var t=target(w,h,+$('#upScale').value,U.kind==='image'?16e6:8.4e6,U.kind==='image'?8192:3840,U.kind==='video');
+    U.W=t[0]; U.H=t[1]; U.k=t[2];
+    $('#upInfo').textContent='الأصل '+w+'×'+h+' ← الناتج '+t[0]+'×'+t[1]+(t[2]<+$('#upScale').value?' (خُفّض التكبير إلى ×'+t[2]+' لحماية ذاكرة جهازك)':'')+(U.kind==='video'?' · المدة '+Math.round(vid.duration||0)+' ثانية':'');
+  }
+  $('#upScale').onchange=info;
+
+  /* ---- load ---- */
+  $('#upPick').onclick=function(){ $('#upFile').click() };
+  $('#upFile').onchange=function(){
+    var f=this.files&&this.files[0]; this.value=''; if(!f||U.busy) return;
+    var isV=/^video\//.test(f.type)||/\.(mp4|mov|webm|mkv|m4v)$/i.test(f.name), isI=/^image\//.test(f.type);
+    if(!isV&&!isI){ toast('اختر صورة أو فيديو'); return }
+    if(U.url) URL.revokeObjectURL(U.url); U.url=URL.createObjectURL(f); U.file=f; U.out=null; U.blob=null; U.img=null; U.split=.5; $('#upSplit').value=50;
+    $('#upName').textContent=f.name; $('#upSave').disabled=true; $('#upOutBox').hidden=true; $('#upBarBox').hidden=true; st('جارٍ التحميل…');
+    $('#upWork').hidden=false; U.kind=isV?'video':'image';
+    $('#upFmtBox').hidden=isV; $('#upVFmtBox').hidden=!isV; $('#upSplit').hidden=true;
+    if(isI){
+      var im=new Image(); im.onload=function(){ U.img=im; st(''); info(); paint() }; im.onerror=function(){ st('تعذّر قراءة هذه الصورة.',1) }; im.src=U.url;
+    } else {
+      vid.onloadeddata=function(){ vid.onloadeddata=null; try{ vid.currentTime=Math.min(.1,(vid.duration||1)/2) }catch(e){} };
+      vid.onseeked=function(){ vid.onseeked=null; st(vid.duration>120?'الفيديو طويل ('+Math.round(vid.duration)+' ثانية) وسيأخذ المعالجة وقتًا أطول.':''); info(); paint() };
+      vid.onerror=function(){ st('تعذّر قراءة هذا الفيديو. جرّب MP4.',1) };
+      vid.src=U.url; vid.load();
+    }
+  };
+
+  /* ---- image run ---- */
+  async function runImage(){
+    var im=U.img; info(); st('أكبّر الصورة…',0,10); await sleep(30);
+    var base=upTo(im,im.naturalWidth,im.naturalHeight,U.W,U.H); st('أحسّن الحدة…',0,40);
+    var out=mk(U.W,U.H); await sharpen(base,out,amount(),true); U.out=out; U.split=.5; $('#upSplit').value=50; $('#upSplit').hidden=false; paint(); $('#upSave').disabled=false;
+    st('✓ تم رفع الجودة ('+U.W+'×'+U.H+'). اسحب الشريط لمقارنة الأصل بالنتيجة ثم احفظ.',0,100);
+  }
+
+  /* ---- video run ---- */
+  function seekTo(t){ return new Promise(function(res){
+    t=Math.max(0,Math.min(t,(vid.duration||t)-.001)); if(Math.abs(vid.currentTime-t)<.0005) return res();
+    var to=setTimeout(done,3000); function done(){ clearTimeout(to); vid.removeEventListener('seeked',done); res() } vid.addEventListener('seeked',done); vid.currentTime=t;
+  }) }
+  function showVideo(blob,msg){
+    U.blob=blob; if(U.outUrl) URL.revokeObjectURL(U.outUrl); U.outUrl=URL.createObjectURL(blob);
+    var o=$('#upOut'); o.src=U.outUrl; o.onloadedmetadata=function(){ if(o.duration===Infinity){ o.currentTime=1e7; o.addEventListener('timeupdate',function once(){ o.removeEventListener('timeupdate',once); o.currentTime=0 }) } };
+    $('#upOutBox').hidden=false; $('#upSave').disabled=false; st(msg,0,100);
+  }
+  async function offline(sig){
+    var T=vid.duration||0; if(!isFinite(T)||T<=0||!window.VideoEncoder||!window.VideoFrame) return 'fallback';
+    var M; try{ M=await import('https://cdn.jsdelivr.net/npm/mp4-muxer@5.1.3/build/mp4-muxer.mjs') }catch(e){ return 'fallback' }
+    var W=U.W, H=U.H, fps=T>40?24:30, N=Math.max(1,Math.floor(T*fps)), bps=Math.round(Math.max(3e6,Math.min(35e6,5e6*(W*H)/(960*540)))), cfg=null, ci;
+    var codecs=W*H>2.2e6?['avc1.640033','avc1.640032','avc1.4d0033','avc1.640028']:['avc1.640028','avc1.4d0028','avc1.42001f'];
+    for(ci=0;ci<codecs.length&&!cfg;ci++){ try{ var c={codec:codecs[ci],width:W,height:H,bitrate:bps,framerate:fps}; var sp=await VideoEncoder.isConfigSupported(c); if(sp&&sp.supported) cfg=c }catch(e){} }
+    if(!cfg) return 'fallback';
+    var aud=null, SR=48000;
+    if(window.AudioEncoder&&window.AudioData&&U.file&&T<=900){ try{
+      var okA=await AudioEncoder.isConfigSupported({codec:'mp4a.40.2',sampleRate:SR,numberOfChannels:2,bitrate:128000});
+      if(okA&&okA.supported){ st('أجهّز الصوت…'); var OA=window.OfflineAudioContext||window.webkitOfflineAudioContext, ab=await U.file.arrayBuffer(), buf=await new OA(2,SR,SR).decodeAudioData(ab); aud={L:buf.getChannelData(0),R:buf.getChannelData(buf.numberOfChannels>1?1:0)} }
+    }catch(e){ aud=null } }
+    var mo={target:new M.ArrayBufferTarget(),video:{codec:'avc',width:W,height:H},fastStart:'in-memory'}; if(aud) mo.audio={codec:'aac',numberOfChannels:2,sampleRate:SR};
+    var mux=new M.Muxer(mo), err=null, venc=null, aenc=null, base=mk(W,H), bx=base.getContext('2d'), out=mk(W,H), amt=amount(); bx.imageSmoothingQuality='high';
+    try{
+      venc=new VideoEncoder({output:function(ch,meta){ mux.addVideoChunk(ch,meta) },error:function(e){ err=e }}); venc.configure(cfg);
+      if(aud){ aenc=new AudioEncoder({output:function(ch,meta){ mux.addAudioChunk(ch,meta) },error:function(e){ err=e }}); aenc.configure({codec:'mp4a.40.2',sampleRate:SR,numberOfChannels:2,bitrate:128000});
+        var tot=Math.min(aud.L.length,Math.ceil(T*SR)), CH=SR; for(var o=0;o<tot;o+=CH){ var len=Math.min(CH,tot-o), pl=new Float32Array(len*2); pl.set(aud.L.subarray(o,o+len),0); pl.set(aud.R.subarray(o,o+len),len);
+          var ad=new AudioData({format:'f32-planar',sampleRate:SR,numberOfFrames:len,numberOfChannels:2,timestamp:Math.round(o/SR*1e6),data:pl}); aenc.encode(ad); ad.close(); while(aenc.encodeQueueSize>8) await sleep(5) } }
+      for(var i=0;i<N;i++){
+        if(sig.aborted) throw {aborted:1}; if(err) throw err;
+        await seekTo(i/fps); bx.drawImage(vid,0,0,W,H); await sharpen(base,out,amt,false);
+        var vf=new VideoFrame(out,{timestamp:Math.round(i*1e6/fps),duration:Math.round(1e6/fps)}); venc.encode(vf,{keyFrame:i%(fps*2)===0}); vf.close();
+        while(venc.encodeQueueSize>4){ await sleep(5); if(err) throw err }
+        if(i%2===0){ st('أعالج الإطارات… '+i+' من '+N+' (ابقَ في هذه الصفحة)',0,i/N*100); await sleep(0) }
+      }
+      await venc.flush(); if(aenc) await aenc.flush(); if(err) throw err;
+      venc.close(); if(aenc) aenc.close(); mux.finalize();
+    }catch(e){ try{ venc&&venc.state!=='closed'&&venc.close() }catch(x){} try{ aenc&&aenc.state!=='closed'&&aenc.close() }catch(x){} try{ await seekTo(0) }catch(x){} if(e&&e.aborted) throw e; console.warn(e); return 'fallback'; }
+    try{ await seekTo(0) }catch(e){}
+    showVideo(new Blob([mux.target.buffer],{type:'video/mp4'}),'✓ تم رفع جودة الفيديو إطارًا بإطار ('+W+'×'+H+', '+fps+' إطار/ث)'+(aud?'':' · بدون صوت')); return 'done';
+  }
+  async function realtime(sig){
+    if(!window.MediaRecorder){ st('متصفحك لا يدعم تسجيل الفيديو. جرّب Chrome.',1); return }
+    var W=U.W, H=U.H, base=mk(W,H), bx=base.getContext('2d'), out=mk(W,H), amt=amount(), rec=null, ok=false; bx.imageSmoothingQuality='high';
+    try{
+      await seekTo(0); bx.drawImage(vid,0,0,W,H); await sharpen(base,out,amt,false);
+      var stream=out.captureStream(30);
+      try{ var AC=window.AudioContext||window.webkitAudioContext; if(!U.ac) U.ac=new AC(); if(U.ac.resume) U.ac.resume(); if(!U.msrc) U.msrc=U.ac.createMediaElementSource(vid);
+        var dest=U.ac.createMediaStreamDestination(); try{U.msrc.disconnect()}catch(e){} U.msrc.connect(dest); dest.stream.getAudioTracks().forEach(function(t){ stream.addTrack(t) }); }catch(e){}
+      vid.muted=false; vid.volume=1;
+      var fmt=$('#upVFmt').value, mime=vMime(fmt), bps=Math.round(Math.max(3e6,Math.min(25e6,4e6*(W*H)/(960*540))));
+      rec=new MediaRecorder(stream,mime?{mimeType:mime,videoBitsPerSecond:bps}:undefined); var chunks=[]; rec.ondataavailable=function(e){ if(e.data&&e.data.size) chunks.push(e.data) };
+      var done=new Promise(function(r){ rec.onstop=r }); rec.start(500); await vid.play();
+      var dur=vid.duration||1;
+      while(!vid.ended&&!sig.aborted){ bx.drawImage(vid,0,0,W,H); await sharpen(base,out,amt,false); st('أسجّل… ابقَ في هذه الصفحة ('+Math.round(vid.currentTime)+' من '+Math.round(dur)+' ثانية)',0,vid.currentTime/dur*100); await new Promise(function(r){ requestAnimationFrame(r) }); }
+      vid.pause(); await sleep(350); try{ rec.stop() }catch(e){} await done;
+      if(sig.aborted) throw {aborted:1};
+      var blob=new Blob(chunks,{type:(rec.mimeType||mime||'video/webm').split(';')[0]}); ok=true;
+      showVideo(blob,'✓ تم رفع جودة الفيديو ('+W+'×'+H+') بالتسجيل المباشر، وقد تكون الحركة أقل سلاسة على الأجهزة البطيئة.');
+    }catch(e){ try{ if(rec&&rec.state!=='inactive') rec.stop() }catch(x){} if(e&&e.aborted) st('تم الإيقاف.'); else { console.warn(e); st('حدث خطأ أثناء المعالجة. جرّب تكبيرًا أقل.',1) } }
+    finally{ vid.pause(); vid.muted=true; if(!ok) setTimeout(function(){ $('#upBarBox').hidden=true },600) }
+  }
+  async function runVideo(sig){
+    info(); if(!vid.videoWidth) return;
+    var can=$('#upVFmt').value==='mp4'; var r='fallback';
+    if(can){ try{ r=await offline(sig) }catch(e){ if(e&&e.aborted){ st('تم الإيقاف.'); setTimeout(function(){ $('#upBarBox').hidden=true },600); return } } if(r==='done') return; st('الطريقة الدقيقة غير متاحة على جهازك، أستخدم التسجيل المباشر…'); }
+    await realtime(sig);
+  }
+
+  $('#upStop').onclick=function(){ if(U.ctl) U.ctl.abort() };
+  $('#upRun').onclick=async function(){
+    if(U.busy||!U.kind) return; if(U.kind==='image'&&!U.img) return;
+    U.busy=true; U.ctl=new AbortController(); $('#upRun').disabled=true; $('#upSave').disabled=true; $('#upStop').hidden=U.kind!=='video'; $('#upOutBox').hidden=true;
+    try{ if(U.kind==='image') await runImage(); else await runVideo(U.ctl.signal) }
+    catch(e){ console.warn(e); st('حدث خطأ أثناء المعالجة. جرّب تكبيرًا أقل أو ملفًا أصغر.',1) }
+    finally{ U.busy=false; U.ctl=null; $('#upRun').disabled=false; $('#upStop').hidden=true; if(U.kind==='image'&&U.out||U.kind==='video'&&U.blob) $('#upSave').disabled=false; }
+  };
+  function toBlob(c,mt,q){ return new Promise(function(r){ c.toBlob(r,mt,q) }) }
+  $('#upSave').onclick=async function(){
+    if(U.kind==='video'){ if(U.blob) saveFile('mudex-upscaled.'+(/mp4/.test(U.blob.type)?'mp4':'webm'),U.blob); return }
+    if(!U.out) return; var fmt=$('#upFmt').value, mt={png:'image/png',webp:'image/webp',jpg:'image/jpeg'}[fmt], c=U.out;
+    if(fmt==='jpg'){ c=mk(U.out.width,U.out.height); var x=c.getContext('2d'); x.fillStyle='#fff'; x.fillRect(0,0,c.width,c.height); x.drawImage(U.out,0,0) }
+    var b=await toBlob(c,mt,.95); if(!b||b.type!==mt){ toast('هذه الصيغة غير مدعومة في متصفحك'); return } saveFile('mudex-upscaled.'+fmt,b);
+  };
+})();
+
+/* ---------- hub: one tool for video cut, image cut, upscale ---------- */
+(function(){
+  var C={vid:$('#fxCard'),img:$('#bgCard'),up:$('#upCard')}, B={vid:$('#hubVid'),img:$('#hubImg'),up:$('#hubUp')}, cur='vid';
+  function mode(m){ cur=m; Object.keys(C).forEach(function(k){ C[k].style.display=k===m?'':'none'; B[k].classList.toggle('primary',k===m); B[k].setAttribute('aria-pressed',String(k===m)) }) }
+  Object.keys(B).forEach(function(k){ B[k].onclick=function(){ mode(k) } });
+  var pick=$('#hubFile'); $('#hubPick').onclick=function(){ pick.click() };
+  pick.onchange=function(){
+    var f=this.files&&this.files[0]; this.value=''; if(!f) return;
+    var isV=/^video\//.test(f.type)||/\.(mp4|mov|webm|mkv|m4v)$/i.test(f.name), isI=/^image\//.test(f.type);
+    if(!isV&&!isI){ toast('اختر صورة أو فيديو'); return }
+    var tgt; if(cur==='up') tgt='#upFile'; else { mode(isV?'vid':'img'); tgt=isV?'#fxFile':'#bgFile' }
+    var inp=$(tgt); try{ var dt=new DataTransfer(); dt.items.add(f); inp.files=dt.files; inp.dispatchEvent(new Event('change')) }catch(e){ toast('اختر الملف من زر الأداة نفسها') }
+  };
+  mode('vid');
+})();
+
 /* ---------- projects ---------- */
 var PJ_KEY='mudex:projects:v1', PJ=null, pjFiles=[];
 function cleanPj(p){ if(!p||typeof p.id!=='string'||!p.name) return null; return {id:p.id,name:String(p.name).slice(0,60),type:/^(chat|code|solve)$/.test(p.type)?p.type:'chat',instr:String(p.instr||'').slice(0,20000),files:(Array.isArray(p.files)?p.files:[]).filter(function(f){return f&&typeof f.text==='string'}).map(function(f){return {name:String(f.name),text:f.text}})} }
@@ -3631,7 +3857,7 @@ $('#drFile').onchange=async function(){
 };
 
 /* ---------- tabs and hash routing ---------- */
-var TABS=[['chat','المحادثة'],['projects','المشاريع'],['quiz','الاختبارات'],['solve','حل الاختبارات'],['code','البرمجة'],['image','الصور'],['video','الفيديو'],['vfx','قص الفيديو'],['islam','الأسئلة الدينية']];
+var TABS=[['chat','المحادثة'],['projects','المشاريع'],['quiz','الاختبارات'],['solve','حل الاختبارات'],['code','البرمجة'],['image','الصور'],['video','الفيديو'],['vfx','قص وتحسين الصور والفيديو'],['islam','الأسئلة الدينية']];
 var tabBox=$('#tabs');
 TABS.forEach(function(t){
   var b=el('button','tab',esc(t[1])); b.type='button'; b.setAttribute('role','tab'); b.id='t-'+t[0]; b.setAttribute('aria-controls','p-'+t[0]);
