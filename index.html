@@ -3654,7 +3654,8 @@ function cutChips(box,ta,list){ list.forEach(function(t){ var b=document.createE
     }catch(e){ toast('تعذّر تسجيل الدخول، حاول مرة أخرى') }
   }
   function close(){ if(modal) modal.hidden=true }
-  function open(){
+  function open(reason){
+    reason=typeof reason==='string'?reason:'';
     if(!modal){
       modal=document.createElement('div'); modal.id='gModal'; modal.hidden=true; modal.setAttribute('role','dialog'); modal.setAttribute('aria-modal','true');
       modal.onclick=function(e){ if(e.target===modal) close() };
@@ -3668,7 +3669,7 @@ function cutChips(box,ta,list){ list.forEach(function(t){ var b=document.createE
       modal.querySelector('#gOut').onclick=function(){ ls(KEY,null); try{ window.google&&google.accounts&&google.accounts.id.disableAutoSelect() }catch(e){} paint(); close(); toast('تم تسجيل الخروج') };
       modal.querySelector('#gX').onclick=close; return;
     }
-    h+='<h3>تسجيل الدخول</h3><p>سجّل دخولك بحساب Google (جيميل) لتظهر صورتك واسمك في الموقع.</p><div class="gslot" id="gSlot"></div><p id="gMsg" style="margin:0;font-size:13px"></p><div class="row" style="justify-content:center;margin:10px 0 0"><button type="button" class="btn" id="gX">إغلاق</button></div></div>';
+    h+='<h3>تسجيل الدخول</h3><p>'+esc(reason||'سجّل دخولك بحساب Google (جيميل) لتظهر صورتك واسمك في الموقع.')+'</p><div class="gslot" id="gSlot"></div><p id="gMsg" style="margin:0;font-size:13px"></p><div class="row" style="justify-content:center;margin:10px 0 0"><button type="button" class="btn" id="gX">إغلاق</button></div></div>';
     modal.innerHTML=h; modal.hidden=false; modal.querySelector('#gX').onclick=close;
     var msg=modal.querySelector('#gMsg');
     if(!CID){ msg.textContent='تسجيل الدخول جاهز لكن لم يُضبط معرّف Google (Client ID) بعد. يضعه صاحب الموقع في المتغيّر GOOGLE_CLIENT_ID داخل index.html.'; return }
@@ -3679,7 +3680,22 @@ function cutChips(box,ta,list){ list.forEach(function(t){ var b=document.createE
       google.accounts.id.renderButton(slot,{theme:'outline',size:'large',shape:'pill',text:'continue_with',locale:'ar',width:Math.max(200,Math.min(280,innerWidth-90))});
     }).catch(function(){ msg.textContent='تعذّر تحميل خدمة Google. تأكد من الإنترنت وحاول مرة أخرى.' });
   }
-  btn.onclick=open; paint();
+  btn.onclick=function(){ open() }; paint();
+
+  /* ---------- بوابة الدخول: الموقع يفتح عادي، لكن الشات وأدوات الصور/الذكاء الاصطناعي تحتاج حساب جوجل ---------- */
+  var MSG='سجّل الدخول بحساب Google (جيميل) عشان تستخدم المحادثة وأدوات الصور والذكاء الاصطناعي. التسجيل مجاني وبضغطة واحدة.';
+  var FREE={drFile:1,pjFile:1};
+  function blocked(){ if(getU()) return false; open(MSG); return true }
+  /* 1) فتح اختيار صورة/ملف في أي أداة */
+  document.addEventListener('click',function(e){ var t=e.target; if(t&&t.tagName==='INPUT'&&t.type==='file'&&!FREE[t.id]&&blocked()){ e.preventDefault(); e.stopImmediatePropagation() } },true);
+  /* 2) إرسال أي رسالة في الشات (يشمل Enter وأزرار الاقتراحات) */
+  document.addEventListener('submit',function(e){ var f=e.target; if(f&&f.matches&&f.matches('form.composer, #sForm')&&blocked()){ e.preventDefault(); e.stopImmediatePropagation() } },true);
+  /* 3) شبكة أمان: أي طلب لخوادم الذكاء الاصطناعي بدون دخول يُوقَف قبل ما يستهلك الحد المجاني */
+  var WKS=['long-dawn-73c8.by-mudex.workers.dev','long-dew-3ca9.by-mudex.workers.dev','soft-base-c621.by-mudex.workers.dev'], of=window.fetch;
+  if(of) window.fetch=function(inp,init){
+    try{ var u=typeof inp==='string'?inp:(inp&&inp.url)||''; if(WKS.some(function(h){ return u.indexOf(h)>-1 })&&blocked()) return Promise.reject(new DOMException('login required','AbortError')) }catch(e){}
+    return of.apply(this,arguments);
+  };
 })();
 
 /* ---------- projects ---------- */
