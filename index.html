@@ -9,6 +9,11 @@
   function save() { try { localStorage.setItem(LS, JSON.stringify(cfg)); } catch (e) {} }
   var cfg = load(); ['gemini', 'groq', 'openrouter'].forEach(function (n) { if (!cfg.keys[n]) cfg.keys[n] = 'proxy'; });
 
+  window.mdxSwipe=function(m,sel,close){var y0=null,dy=0,b=null;
+    m.addEventListener('touchstart',function(e){b=e.target.closest(sel);if(!b||b.scrollTop>0){y0=null;return}y0=e.touches[0].clientY;dy=0},{passive:true});
+    m.addEventListener('touchmove',function(e){if(y0===null)return;dy=e.touches[0].clientY-y0;if(dy>0&&b.scrollTop<=0){b.style.transition='none';b.style.transform='translateY('+dy+'px)'}else{b.style.transform=''}},{passive:true});
+    m.addEventListener('touchend',function(){if(y0===null)return;var go=dy>110;b.style.transition='transform .2s';b.style.transform='';y0=null;dy=0;if(go)close()},{passive:true});
+  };
   function err(code, extra) { var e = { code: code }; if (extra) for (var k in extra) e[k] = extra[k]; return e; }
 
   /* الترتيب = أولوية الاستخدام. لو مزود فشل/خلصت حصته ينتقل الموقع للي بعده تلقائيًا.
@@ -368,11 +373,11 @@
       provs +
       '<details><summary>إعدادات متقدمة (اسم الموديل)</summary><p>اتركها فارغة إلا لو توقف موديل عند المزود.</p>' + adv + '</details>' +
       '<div id="mdxRes"></div>' +
-      '<div class="row"><button type="button" class="pri" id="mdxSave">حفظ</button><button type="button" id="mdxTest">اختبار المفاتيح</button><button type="button" id="mdxStat">حالة المزودين</button><button type="button" id="mdxClose">إغلاق</button></div></div>';
+      '<div class="row"><button type="button" class="pri" id="mdxSave">حفظ</button><button type="button" id="mdxTest">اختبار المفاتيح</button><button type="button" id="mdxStat">حالة المزودين</button></div></div>';
     document.body.appendChild(modal);
 
     modal.addEventListener('click', function (e) { if (e.target === modal) closeSettings(); });
-    modal.querySelector('#mdxClose').onclick = closeSettings;
+    window.mdxSwipe(modal,'.box',closeSettings);
     modal.querySelector('#mdxSave').onclick = function () { collect(); closeSettings(); selfUpdate(); };
     modal.querySelector('#mdxTest').onclick = function () { collect(); runTest(); };
     modal.querySelector('#mdxStat').onclick = function () { collect(); closeSettings(); openStatus(); };
@@ -455,7 +460,7 @@
       '#mdxSt select{width:100%;margin-top:6px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--fg);padding:8px;direction:ltr}' +
       '#mdxSt .pr{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}#mdxSt button{border:1px solid var(--line);background:var(--bg);color:var(--fg);border-radius:999px;padding:7px 14px;font-size:13.5px;cursor:pointer}#mdxSt button.pri{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}';
     document.head.appendChild(s);
-    st = document.createElement('div'); st.id = 'mdxSt'; st.hidden = true; document.body.appendChild(st);
+    st = document.createElement('div'); st.id = 'mdxSt'; st.hidden = true; document.body.appendChild(st); window.mdxSwipe(st,'.box',function(){st.hidden=true});
     st.addEventListener('click', async function (e) {
       if (e.target === st) { st.hidden = true; return; }
       var b = e.target.closest('[data-a]'); if (!b) return; var a = b.getAttribute('data-a'), n = b.getAttribute('data-n');
@@ -473,7 +478,7 @@
   function renderStatus() {
     var html = '<div class="box"><h2>حالة المزودين والموديلات</h2><p>' + (cfg.pref && P[cfg.pref] ? 'المزود الأساسي الآن: <b>' + esc(P[cfg.pref].label) + '</b> (لو فشل ينتقل للتالي تلقائيًا).' : 'الترتيب تلقائي: الأسرع أولًا حسب مستوى الذكاء.') + '</p>' +
       '<p>النسبة المعروضة هي المتبقي من الحصة اليومية. Groq تُقرأ من المزود نفسه عند توفرها، وغيره تقديرية من عدّاد داخل متصفحك.</p>' +
-      '<div class="pr"><button class="pri" data-a="all">اختبار الكل</button><button data-a="auto">ترتيب تلقائي</button><button data-a="keys">المفاتيح</button><button data-a="wipe">مسح المحادثات</button><button data-a="close">إغلاق</button></div>';
+      '<div class="pr"><button class="pri" data-a="all">اختبار الكل</button><button data-a="auto">ترتيب تلقائي</button><button data-a="keys">المفاتيح</button><button data-a="wipe">مسح المحادثات</button></div>';
     ORDER.forEach(function (n) {
       var p = P[n], has = !!cfg.keys[n], s = cfg.stat[n], q = quotaOf(n), badge, cls, state = '';
       var keyBad = !!s && !s.ok && !s.warn && (isKeyErr(s.code, s.detail) || /المفتاح غير صحيح/.test(s.msg || ''));
@@ -834,6 +839,7 @@ textarea.f{min-height:96px; resize:vertical; line-height:1.6}
 #setMenu .lm-i small{color:var(--muted); font-size:13px}
 #setMenu .lm-list{display:flex; flex-direction:column; gap:2px}
 #mdxKeyBtn,#mdxStBtn,#xmodBtn,#langBtn,#themeBtn,#installBtn{display:none!important}
+#mdxSet .box,#mdxSt .box,#xmod .box{overscroll-behavior:contain}
 </style>
 
 <div id="app" dir="rtl" lang="ar" data-owner="Mudex" data-fp="MDX-4F9A71C3B2E85D06">
@@ -990,11 +996,11 @@ textarea.f{min-height:96px; resize:vertical; line-height:1.6}
   <iframe id="previewFrame" sandbox="allow-scripts" title="معاينة"></iframe>
 </div>
 <div class="overlay" id="lightbox" hidden>
-  <div class="bar2"><span>الصورة</span><span style="display:flex;gap:8px"><button type="button" class="btn" id="lbSvg">حفظ SVG</button><button type="button" class="btn" id="lbPng">حفظ PNG</button><button type="button" class="btn" id="lbClose">إغلاق</button></span></div>
+  <div class="bar2"><span>الصورة</span><span style="display:flex;gap:8px"><button type="button" class="btn" id="lbSvg">حفظ SVG</button><button type="button" class="btn" id="lbPng">حفظ PNG</button></span></div>
   <div class="lb-body"><img id="lbImg" alt="الصورة"></div>
 </div>
 <div class="drawer" id="drawer" hidden><aside role="dialog" aria-modal="true" aria-label="المحادثات المحفوظة">
-  <div class="dr-head"><h2>المحادثات</h2><button type="button" class="btn" id="drClose">إغلاق</button></div>
+  <div class="dr-head"><h2>المحادثات</h2></div>
   <button type="button" class="btn primary" id="drNew">+ محادثة جديدة</button>
   <input type="text" id="drQ" placeholder="ابحث في محادثاتك…" style="margin-top:8px">
   <div class="dr-list" id="drList"></div>
@@ -1394,7 +1400,9 @@ function openLightbox(svg){
   svg=cleanSvg(svg); if(!svg){toast('تعذّر عرض الصورة'); return}
   LB.svg=svg; $('#lbImg').src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(svg); $('#lightbox').hidden=false;
 }
-$('#lbClose').onclick=function(){$('#lightbox').hidden=true; $('#lbImg').removeAttribute('src')};
+function lbShut(){$('#lightbox').hidden=true; $('#lbImg').removeAttribute('src')}
+window.mdxSwipe($('#lightbox'),'#lightbox',lbShut);
+$('.lb-body').onclick=function(e){if(e.target===this) lbShut()};
 $('#lbSvg').onclick=function(){saveSvg(LB.svg)};
 $('#lbPng').onclick=function(){savePng(LB.svg)};
 
@@ -1709,6 +1717,7 @@ async function build(raw){
 async function doScan(){
   var raw=(S.input||'').trim();
   if(!raw){ S.err='الصق لينك الإضافة أو كودها أولًا.'; return render(); }
+  var lines=raw.split(/\s*\n\s*/).filter(Boolean); if(lines.length>1&&lines.every(function(x){return /^https:\/\/\S+$/i.test(x)})) return bulk(lines);
   S.busy='جارٍ التحميل والفحص…'; S.err=''; S.review=null; render();
   try{
     var rec=await build(raw);
@@ -1725,6 +1734,27 @@ async function doScan(){
     S.review=rv;
   }catch(e){ S.err=(e&&e.message)||String(e) }
   S.busy=''; render();
+}
+async function bulk(srcs){
+  if(S.busy) return;
+  srcs=srcs.slice(0,MAXEXT); var ok=0,dup=0,bad=0,full=0,added=[],i;
+  S.err=''; S.review=null;
+  for(i=0;i<srcs.length;i++){
+    S.busy='جارٍ الفحص والتثبيت… '+(i+1)+' من '+srcs.length; render();
+    try{
+      var r=await build(srcs[i]); r.flags=scan(r); r.verdict=verdictOf(r.flags);
+      if(r.verdict!=='clean'){ bad++; continue; }
+      if(byId(r.id)){ dup++; continue; }
+      if(list.length>=MAXEXT){ full++; continue; }
+      delete r._netBad; delete r._anon; r.trusted=false; r.enabled=true; list.unshift(r); added.push(r); ok++;
+    }catch(e){ bad++; }
+  }
+  S.busy='';
+  if(ok){ persist(); if(S.input.split(/\s*\n\s*/).filter(Boolean).join('\n')===srcs.join('\n')) S.input=''; }
+  render();
+  await Promise.all(added.map(function(r){ return ensure(r) }));
+  render();
+  toast('تم تثبيت '+ok+' إضافة'+(dup?' · موجودة '+dup:'')+(bad?' · مرفوضة أو فاشلة '+bad:'')+(full?' · الحد الأقصى '+full:''));
 }
 function cancelReview(){ if(S.review&&S.review.box) S.review.box.destroy(); S.review=null; render(); }
 function commit(){
@@ -1865,7 +1895,7 @@ var CSS='#xmod{position:fixed;inset:0;z-index:62;background:rgba(0,0,0,.5);displ
 '#xmod .box{background:var(--bg);color:var(--fg);width:100%;max-width:600px;max-height:94vh;overflow:auto;border-radius:18px 18px 0 0;padding:16px 16px calc(18px + env(safe-area-inset-bottom,0px));border:1px solid var(--line)}'+
 '#xmod h2{margin:0;font-family:var(--font-display);font-size:20px}#xmod h3{margin:18px 0 6px;font-size:15px;display:flex;align-items:center;gap:6px}'+
 '#xmod p{margin:6px 0;color:var(--muted);font-size:13.5px;line-height:1.75}'+
-'#xmod .xh{display:flex;justify-content:space-between;align-items:center}#xmod .xx{border:1px solid var(--line);background:var(--bg);color:var(--fg);border-radius:999px;width:32px;height:32px;cursor:pointer;font-size:14px}'+
+'#xmod .xh{display:flex;justify-content:space-between;align-items:center}#xmod .xx{border:1px solid var(--line);background:var(--bg);color:var(--fg);border-radius:999px;width:32px;height:32px;padding:0;display:inline-flex;align-items:center;justify-content:center;line-height:1;flex:none;cursor:pointer;font-size:14px}'+
 '#xmod textarea{width:100%;box-sizing:border-box;margin-top:6px;border:1px solid var(--line);border-radius:12px;background:var(--bg);color:var(--fg);padding:10px 12px;font:13px/1.6 ui-monospace,Menlo,Consolas,monospace;direction:ltr;text-align:left;resize:vertical;min-height:84px}'+
 '#xmod button{border:1px solid var(--line);background:var(--bg);color:var(--fg);border-radius:999px;padding:7px 14px;font-size:13.5px;cursor:pointer;font-family:inherit}#xmod button.pri{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}#xmod button.dng{color:var(--danger);border-color:var(--danger)}#xmod button:disabled{opacity:.5}'+
 '#xmod .xr{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}'+
@@ -2054,7 +2084,7 @@ function view(){
   var h='<div class="box" role="dialog" aria-modal="true" aria-label="الإضافات">';
   h+='<div class="xh"><h2>🧩 الإضافات</h2><button class="xx" data-a="close" aria-label="إغلاق">✕</button></div>';
   h+='<p>أضف إضافات تحسّن أداء الذكاء الاصطناعي: أدوات يستدعيها عند الحاجة (حساب، معلومات حديثة…) أو تعليمات ترفع جودة الردود. كل إضافة تعمل داخل صندوق معزول لا يصل لمفاتيحك ولا لتخزين الموقع، ولا تتصل إلا بالمواقع التي تراها قبل التثبيت.</p>';
-  h+='<div class="xi"><label for="xIn"><b>تثبيت إضافة</b> — الصق لينكها أو كودها</label><textarea id="xIn" spellcheck="false" autocapitalize="off" placeholder="https://raw.githubusercontent.com/.../extension.js&#10;أو كود JavaScript / JSON">'+esc(S.input)+'</textarea>';
+  h+='<div class="xi"><label for="xIn"><b>تثبيت إضافة</b> — الصق لينكها أو كودها</label><textarea id="xIn" spellcheck="false" autocapitalize="off" placeholder="https://raw.githubusercontent.com/.../extension.js&#10;أو كود JavaScript / JSON&#10;(أو عدة لينكات، كل لينك في سطر، لتثبيتها دفعة واحدة)">'+esc(S.input)+'</textarea>';
   h+='<div class="xr"><button class="pri" data-a="scan"'+(S.busy?' disabled':'')+'>فحص وتثبيت</button></div>';
   if(S.busy) h+='<p class="xs">'+esc(S.busy)+'</p>'; if(S.err) h+='<p class="xe">'+esc(S.err)+'</p>';
   h+='</div>';
@@ -2063,7 +2093,7 @@ function view(){
   if(list.length) h+='<div class="xr"><button data-a="testall">اختبار الكل</button></div>';
   if(!list.length) h+='<p style="margin-top:14px">لا توجد إضافات بعد. جرّب أحد الأمثلة أدناه أو الصق لينك إضافة.</p>';
   [['✅ شغالة',g.ok],['⛔ لا تعمل / متوقفة',g.bad],['⚠️ مشكوك فيها',g.sus]].forEach(function(x){ if(x[1].length) h+='<h3>'+x[0]+' ('+x[1].length+')</h3>'+x[1].map(cardHtml).join('') });
-  h+='<h3>أمثلة جاهزة</h3>';
+  h+='<h3>أمثلة جاهزة</h3><div class="xr"><button class="pri" data-a="exall"'+(S.busy?' disabled':'')+'>إضافة كل الأمثلة بفحص أمان</button></div>';
   EXAMPLES.forEach(function(e,i){ h+='<div class="xc"><div class="xt1"><b>'+esc(e.title)+'</b><button data-a="ex" data-i="'+i+'">فحص وإضافة</button></div><p class="xd">'+esc(e.desc)+'</p></div>' });
   h+='<details'+(S.help?' open':'')+' id="xHelp"><summary>كيف أصنع إضافة بنفسي؟</summary><p>ملف JavaScript واحد يستدعي <code dir="ltr">MuDex.register({...})</code> بشكل مباشر. يمكن أن يحتوي: <b>prompt</b> (تعليمات)، <b>tools</b> (أدوات يستدعيها الذكاء الاصطناعي)، <b>onUserMessage</b> (سياق يُضاف قبل الإرسال)، <b>onResponse</b> (تعديل الرد). والمواقع المسموحة تُكتب في سطر <code dir="ltr">// @net</code>. ويمكن أيضًا تسليمها كملف JSON فيه الحقول name وdescription وprompt (وcode أو codeUrl).</p><pre>'+esc(TEMPLATE)+'</pre><div class="xr"><button data-a="copytpl">نسخ القالب</button></div></details>';
   return h+'</div>';
@@ -2091,6 +2121,7 @@ async function onClick(e){
   try{ if(document.activeElement&&document.activeElement.id==='xIn') document.activeElement.blur() }catch(x){}
   if(a==='close') closeUI();
   else if(a==='scan') doScan();
+  else if(a==='exall') bulk(EXAMPLES.map(function(x){ return x.src }));
   else if(a==='ex'){ S.input=EXAMPLES[+b.getAttribute('data-i')].src; doScan(); }
   else if(a==='commit') commit();
   else if(a==='cancel') cancelReview();
@@ -2667,7 +2698,7 @@ function drOpen(c){
   setTimeout(scrollEnd,60);
 }
 $('#histBtn').onclick=function(){ $('#drQ').value=''; drPaint(); $('#drawer').hidden=false };
-$('#drClose').onclick=drShut;
+
 $('#drawer').onclick=function(e){ if(e.target===this) drShut() };
 document.addEventListener('keydown',function(e){ if(e.key==='Escape') drShut() });
 $('#drQ').oninput=drPaint;
