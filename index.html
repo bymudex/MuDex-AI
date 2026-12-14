@@ -178,7 +178,7 @@
     var maxOut = maxOverride || Math.min(p.maxOut, CAP[tier] || 8000), url, headers, body;
     if (name === 'gemini') {
       var contents = msgs.map(function (m) { return { role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] }; });
-      if (image) contents[contents.length - 1].parts.unshift({ inline_data: { mime_type: image.media_type, data: image.data } });
+      if (image) image.slice().reverse().forEach(function (im) { contents[contents.length - 1].parts.unshift({ inline_data: { mime_type: im.media_type, data: im.data } }); });
       url = wb('gemini')+'/v1beta/models/' + encodeURIComponent(model) + ':streamGenerateContent?alt=sse';
       headers = Object.assign({ 'content-type': 'application/json' }, gemH());
       var gc = { maxOutputTokens: maxOut };
@@ -191,7 +191,7 @@
       if (opts.search) body.tools = [{ google_search: {} }];
     } else {
       var m2 = msgs.map(function (m) { return { role: m.role, content: m.content }; });
-      if (image) m2[m2.length - 1].content = [{ type: 'text', text: m2[m2.length - 1].content }, { type: 'image_url', image_url: { url: 'data:' + image.media_type + ';base64,' + image.data } }];
+      if (image) m2[m2.length - 1].content = [{ type: 'text', text: m2[m2.length - 1].content }].concat(image.map(function (im) { return { type: 'image_url', image_url: { url: 'data:' + im.media_type + ';base64,' + im.data } }; }));
       url = baseOf(name) + '/chat/completions';
       headers = { 'content-type': 'application/json', authorization: 'Bearer ' + key };
       body = { model: model, max_tokens: maxOut, stream: true, messages: m2 };
@@ -275,7 +275,7 @@
   async function sample(input, opts) {
     opts = opts || {};
     var tier = opts.modelTier || 'default', msgs = prep(input), image = null, signal = opts.signal;
-    if (opts.images) { var f = Array.isArray(opts.images) ? opts.images[0] : opts.images; if (f) image = await toImage(f); }
+    if (opts.images) { var fl = [].concat(opts.images).filter(Boolean).slice(0, 4); if (fl.length) image = await Promise.all(fl.map(toImage)); }
     var names = orderFor(tier, !!image, !!opts.search);
     if (!names.length) { openSettings(); throw err('no_keys'); }
     if (image) names = names.filter(function (n) { return P[n].vision || P[n].visionModel; });
@@ -669,6 +669,42 @@ button,input,select,textarea{font:inherit; color:inherit}
 .can-image .attach{display:inline-flex}
 .attach-preview{display:flex; align-items:center; gap:8px; margin-bottom:6px; font-size:13px}
 .attach-preview img{width:44px; height:44px; object-fit:cover; border-radius:8px}
+.plusb{display:inline-flex;flex:none;width:40px;height:40px;border:0;background:transparent;border-radius:50%;align-items:center;justify-content:center;cursor:pointer;color:var(--fg)}
+.plusb svg{width:22px;height:22px;stroke:currentColor;fill:none;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.composer .srch{display:none}
+.attach-preview{flex-wrap:wrap}
+.ap-item{position:relative;display:inline-flex;align-items:center;gap:6px;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:4px;max-width:200px}
+.ap-item img{width:48px;height:48px;object-fit:cover;border-radius:8px}
+.ap-item .ap-nm{font-size:12.5px;padding:6px 8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;direction:ltr;max-width:140px}
+.ap-item .ap-x{position:absolute;top:-7px;inset-inline-start:-7px;width:20px;height:20px;border-radius:50%;border:1px solid var(--line);background:var(--bg);color:var(--fg);font-size:14px;line-height:1;cursor:pointer;padding:0}
+.ap-item.pend{opacity:.7}
+.msg .fchip{display:inline-block;font-size:12.5px;background:var(--surface-2);border-radius:8px;padding:3px 9px;margin:0 0 6px 6px;direction:ltr;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.asheet{position:fixed;inset:0;z-index:80;background:rgba(0,0,0,.5);display:flex;align-items:flex-end}
+.asheet[hidden]{display:none}
+.asheet .sh{width:100%;max-width:560px;margin:0 auto;background:var(--bg);color:var(--fg);border-radius:24px 24px 0 0;padding:8px 16px calc(18px + env(safe-area-inset-bottom,0px));max-height:88vh;overflow:auto;animation:ashUp .2s ease-out}
+@keyframes ashUp{from{transform:translateY(40px);opacity:0}to{transform:none;opacity:1}}
+.asheet .grip{display:block;width:44px;height:5px;border-radius:9px;background:var(--line);margin:4px auto 10px}
+.asheet .sh-h{display:flex;align-items:center;gap:12px;margin-bottom:14px}
+.asheet .sh-h b{flex:1;text-align:center;font-size:17px;margin-inline-end:36px}
+.asheet .sh-x{width:36px;height:36px;border:0;background:transparent;color:var(--fg);font-size:28px;line-height:1;cursor:pointer}
+.asheet .sh-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:12px}
+.asheet .sh-card{display:flex;flex-direction:column;align-items:center;gap:10px;padding:16px 6px;border:0;border-radius:18px;background:var(--surface);color:var(--fg);font-size:15px;cursor:pointer}
+.asheet .sh-card[disabled]{opacity:.4}
+.asheet .ic{display:inline-flex;width:52px;height:52px;border-radius:50%;background:var(--surface-2);align-items:center;justify-content:center}
+.asheet .ic svg{width:24px;height:24px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.asheet .sh-row{display:flex;align-items:center;gap:14px;width:100%;box-sizing:border-box;padding:12px 14px;margin-bottom:8px;border:0;border-radius:18px;background:var(--surface);color:var(--fg);font-size:16px;cursor:pointer;text-align:start}
+.asheet .sh-row .ic{width:42px;height:42px;flex:none}
+.asheet .sh-row .ic svg{width:21px;height:21px}
+.asheet .sh-row .tx{flex:1;min-width:0}
+.asheet .sh-row small{display:block;color:var(--muted);font-size:12.5px;margin-top:2px}
+.asheet .sw{flex:none;position:relative;width:48px;height:28px;border-radius:99px;background:var(--surface-2);border:1px solid var(--line);transition:.15s}
+.asheet .sw::after{content:"";position:absolute;top:2px;inset-inline-start:2px;width:22px;height:22px;border-radius:50%;background:var(--fg);transition:.15s}
+.asheet .sw.on{background:var(--accent);border-color:var(--accent)}
+.asheet .sw.on::after{inset-inline-start:22px;background:var(--accent-ink)}
+.asheet .sh-pills{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap}
+.asheet .sh-pills button{border:1px solid var(--line);background:var(--bg);color:var(--fg);border-radius:99px;padding:5px 12px;font-size:13px;cursor:pointer;direction:ltr}
+.asheet .sh-pills button[aria-pressed="true"]{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+
 .composer-foot{display:flex; justify-content:space-between; align-items:center; gap:10px; margin-top:6px; padding-inline:6px; min-height:22px}
 .seg{display:inline-flex; border:1px solid var(--line); border-radius:999px; overflow:hidden; font-size:12.5px}
 .seg button{border:0; background:transparent; padding:2px 12px; cursor:pointer; color:var(--muted)}
@@ -2306,8 +2342,37 @@ CHATS=readList(CH_KEY).map(cleanChat).filter(Boolean);
   CHATS.push(c); if(store(CH_KEY,CHATS)){ ls('mudex:cur:'+id,c.id); ls('mudex:turns:'+id,null) }
 });
 
+
+/* ---------- قراءة المرفقات (محليًا بدون أي طلب إضافي) ---------- */
+var _libs={};
+function loadLib(u){ return _libs[u]||(_libs[u]=new Promise(function(ok,no){ var s=document.createElement('script'); s.src=u; s.onload=ok; s.onerror=function(){ delete _libs[u]; no(new Error('lib')) }; document.head.appendChild(s) })) }
+var PDFJS='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js', PDFW='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js', JSZ='https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js';
+var IMG_RE=/\.(png|jpe?g|webp|gif|bmp)$/i;
+async function readDoc(f){
+  var n=f.name||'file';
+  if(/\.pdf$/i.test(n)||f.type==='application/pdf'){
+    await loadLib(PDFJS); pdfjsLib.GlobalWorkerOptions.workerSrc=PDFW;
+    var pdf=await pdfjsLib.getDocument({data:await f.arrayBuffer()}).promise, txt='', np=Math.min(pdf.numPages,60);
+    for(var i=1;i<=np;i++){ var pg=await pdf.getPage(i), tc=await pg.getTextContent(); txt+='\n--- صفحة '+i+' ---\n'+tc.items.map(function(x){return x.str}).join(' '); if(txt.length>120000) break }
+    if(txt.replace(/---[^-]*---|\s/g,'').length<60){
+      var pages=[]; for(var j=1;j<=Math.min(pdf.numPages,4);j++){ var p2=await pdf.getPage(j), vp=p2.getViewport({scale:1.5}), cv=document.createElement('canvas'); cv.width=vp.width; cv.height=vp.height; await p2.render({canvasContext:cv.getContext('2d'),viewport:vp}).promise; var b=await new Promise(function(r){cv.toBlob(r,'image/jpeg',0.85)}); pages.push(new File([b],n+'-p'+j+'.jpg',{type:'image/jpeg'})) }
+      return {name:n,pages:pages};
+    }
+    return {name:n,text:txt.trim()};
+  }
+  if(/\.docx$/i.test(n)){
+    await loadLib(JSZ); var z=await JSZip.loadAsync(f), x=z.file('word/document.xml'); if(!x) throw new Error('docx');
+    var xml=await x.async('string');
+    var t=xml.replace(/<\/w:p>/g,'\n').replace(/<w:tab\/>/g,'\t').replace(/<[^>]+>/g,'').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/&apos;/g,"'").replace(/&amp;/g,'&');
+    return {name:n,text:t.trim()};
+  }
+  var tx=await f.text();
+  if(/\u0000/.test(tx.slice(0,2000))) throw new Error('bin');
+  return {name:n,text:tx};
+}
+
 function chatPanel(rootSel,cfg){
-  var root=$(rootSel), cur=null, busy=false, ctl=null, attached=null, attachUrl='';
+  var root=$(rootSel), cur=null, busy=false, ctl=null, atts=[];
   var scope=function(){return cfg.scope?cfg.scope():cfg.id};
   root.innerHTML=
     '<div class="empty"><svg class="logo" viewBox="0 0 48 48" aria-hidden="true"><path d="M10 4h28a7 7 0 0 1 7 7v19a7 7 0 0 1-7 7H27l-8.5 7.5V37H10a7 7 0 0 1-7-7V11a7 7 0 0 1 7-7z" fill="var(--fg)"/><path d="M22 11C23.3 17.3 25.6 19.6 32 21C25.6 22.4 23.3 24.7 22 31C20.7 24.7 18.4 22.4 12 21C18.4 19.6 20.7 17.3 22 11z" fill="var(--bg)"/><path class="spark" d="M35 8C35.4 10.6 36.4 11.6 39 12C36.4 12.4 35.4 13.4 35 16C34.6 13.4 33.6 12.4 31 12C33.6 11.6 34.6 10.6 35 8z" fill="var(--accent)"/></svg>'+
@@ -2316,7 +2381,7 @@ function chatPanel(rootSel,cfg){
     '<form class="composer" autocomplete="off">'+
       '<div class="attach-preview" hidden></div>'+
       '<div class="composer-row">'+
-        (cfg.image?'<button type="button" class="icon-btn attach" aria-label="إرفاق صورة" title="إرفاق صورة"><svg viewBox="0 0 24 24"><path d="M21 12.5l-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l9-9a3.7 3.7 0 0 1 5.2 5.2l-9 9a1.8 1.8 0 0 1-2.6-2.6l8.3-8.3"/></svg></button><input type="file" accept="image/*" hidden>':'')+
+        '<button type="button" class="plusb" aria-label="إضافة" title="إضافة صور أو ملفات"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>'+
         '<textarea rows="1" aria-label="رسالتك" placeholder="'+esc(cfg.placeholder)+'"></textarea>'+
         '<button type="submit" class="send" aria-label="إرسال"></button>'+
       '</div>'+
@@ -2342,17 +2407,71 @@ function chatPanel(rootSel,cfg){
   ta.addEventListener('input',autosize);
   ta.addEventListener('keydown',function(e){ if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&!coarse){e.preventDefault(); form.requestSubmit();} });
 
-  if(cfg.image){
-    var fi=$('input[type=file]',root), ab=$('.attach',root);
-    ab.onclick=function(){fi.click()};
-    fi.onchange=function(){ var f=fi.files&&fi.files[0]; fi.value=''; if(f) setAttach(f); };
+  var ICO={cam:'<svg viewBox="0 0 24 24"><path d="M4 8h3l1.6-2.4h6.8L17 8h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13" r="3.6"/></svg>',img:'<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.6"/><path d="M4 18l5.5-5.5 4 4 2.5-2.5L20 18"/></svg>',file:'<svg viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M12 17v-5M9.5 14.5L12 12l2.5 2.5"/></svg>',globe:'<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.6 2.7 3.9 5.7 3.9 9s-1.3 6.3-3.9 9c-2.6-2.7-3.9-5.7-3.9-9S9.4 5.7 12 3z"/></svg>',spark:'<svg viewBox="0 0 24 24"><path d="M12 3c.9 5 2.6 6.7 8 8-5.4 1.3-7.1 3-8 8-.9-5-2.6-6.7-8-8 5.4-1.3 7.1-3 8-8z"/></svg>'};
+  var sheet=el('div','asheet',
+    '<div class="sh" role="dialog" aria-label="إضافة للمحادثة"><i class="grip"></i>'+
+    '<div class="sh-h"><button type="button" class="sh-x" aria-label="إغلاق">×</button><b>إضافة للمحادثة</b></div>'+
+    '<div class="sh-grid">'+
+      (cfg.image?'<button type="button" class="sh-card" data-k="cam"><span class="ic">'+ICO.cam+'</span>الكاميرا</button><button type="button" class="sh-card" data-k="img"><span class="ic">'+ICO.img+'</span>الصور</button>':'')+
+      '<button type="button" class="sh-card" data-k="file"><span class="ic">'+ICO.file+'</span>الملفات</button>'+
+    '</div>'+
+    (cfg.id!=='islam'?'<button type="button" class="sh-row" data-k="web"><span class="ic">'+ICO.globe+'</span><span class="tx">بحث في الإنترنت<small>معلومات حديثة ونتائج حية</small></span><span class="sw"></span></button>':'')+
+    '<div class="sh-row" style="cursor:default"><span class="ic">'+ICO.spark+'</span><span class="tx">مستوى الذكاء<small>يرتفع تلقائيًا عند إرفاق ملفات أو أسئلة معقدة</small><span class="sh-pills">'+MODES.map(function(k){return '<button type="button" data-sp="'+k+'">'+MODEMETA[k][0]+'</button>'}).join('')+'</span></span></div>'+
+    '</div>');
+  sheet.hidden=true; document.body.append(sheet);
+  function mkIn(acc,cap,multi){ var i=document.createElement('input'); i.type='file'; i.hidden=true; i.accept=acc; if(cap) i.setAttribute('capture','environment'); if(multi) i.multiple=true; i.onchange=function(){ var l=[].slice.call(i.files||[]); i.value=''; addFiles(l) }; root.append(i); return i }
+  var inCam=cfg.image?mkIn('image/*',true,false):null, inImg=cfg.image?mkIn('image/*',false,true):null,
+      inFile=mkIn('.pdf,.docx,.txt,.md,.csv,.tsv,.json,.html,.htm,.css,.js,.jsx,.ts,.tsx,.py,.java,.c,.cpp,.h,.cs,.php,.rb,.go,.rs,.kt,.swift,.sql,.xml,.yml,.yaml,.sh,.ini,.log,.srt'+(cfg.image?',image/*':''),false,true);
+  function syncSheet(){
+    var w=$('[data-k=web] .sw',sheet); if(w) w.classList.toggle('on',useSearch);
+    $$('.sh-pills button',sheet).forEach(function(b){ b.setAttribute('aria-pressed',String(b.getAttribute('data-sp')===mode)) });
   }
-  function setAttach(f){
-    clearAttach(); attached=f; attachUrl=URL.createObjectURL(f);
-    pv.innerHTML='<img alt=""><span></span><button type="button" class="link">إزالة</button>';
-    $('img',pv).src=attachUrl; $('span',pv).textContent=f.name; $('button',pv).onclick=clearAttach; pv.hidden=false;
+  function openSheet(){ syncSheet(); sheet.hidden=false }
+  function closeSheet(){ sheet.hidden=true }
+  $('.plusb',root).onclick=function(){ ta.blur(); openSheet() };
+  sheet.addEventListener('click',function(e){
+    if(e.target===sheet||e.target.closest('.sh-x')) return closeSheet();
+    var k=e.target.closest('[data-k]'), sp=e.target.closest('[data-sp]');
+    if(sp){ var mb=$$('button',mlist).filter(function(b){return b.getAttribute('data-sp')===sp.getAttribute('data-sp')})[0]; if(mb) mb.click(); syncSheet(); return }
+    if(!k) return; k=k.getAttribute('data-k');
+    if(k==='cam') inCam.click(); else if(k==='img') inImg.click(); else if(k==='file') inFile.click();
+    else if(k==='web'){ srchB.click(); syncSheet(); return }
+    closeSheet();
+  });
+  document.addEventListener('keydown',function(e){ if(e.key==='Escape'&&!sheet.hidden) closeSheet() });
+  ta.addEventListener('paste',function(e){ var fs=[].slice.call((e.clipboardData&&e.clipboardData.files)||[]); if(fs.length){ e.preventDefault(); addFiles(fs) } });
+
+  function renderPv(){
+    pv.innerHTML='';
+    atts.forEach(function(a){
+      var d=el('div','ap-item'+(a.pending?' pend':''));
+      if(a.url){ var im=el('img'); im.alt=''; im.src=a.url; d.append(im) }
+      else { var s=el('span','ap-nm'); s.textContent=(a.pending?'⏳ ':'📄 ')+(a.doc?a.doc.name:a.name); d.append(s) }
+      var x=el('button','ap-x','×'); x.type='button'; x.setAttribute('aria-label','إزالة'); x.onclick=function(){ var i=atts.indexOf(a); if(i>=0){ atts.splice(i,1); if(a.url) URL.revokeObjectURL(a.url); renderPv() } }; d.append(x);
+      pv.append(d);
+    });
+    pv.hidden=!atts.length;
   }
-  function clearAttach(){ if(attachUrl) URL.revokeObjectURL(attachUrl); attached=null; attachUrl=''; pv.hidden=true; pv.innerHTML=''; }
+  function clearAttach(){ atts.forEach(function(a){ if(a.url) URL.revokeObjectURL(a.url) }); atts=[]; renderPv() }
+  function nImgs(){ return atts.filter(function(a){return a.url}).length }
+  function pushImg(f){ if(!cfg.image){ toast('هذا القسم لا يقرأ الصور'); return false } if(nImgs()>=4){ toast('الحد الأقصى 4 صور في الرسالة'); return false } atts.push({file:f,url:URL.createObjectURL(f)}); return true }
+  async function addFiles(list){
+    for(var k=0;k<list.length;k++){
+      var f=list[k];
+      if(f.size>25*1024*1024){ toast('الملف أكبر من 25 ميجا: '+f.name); continue }
+      if(/^image\//.test(f.type)||IMG_RE.test(f.name)){ pushImg(f); renderPv(); continue }
+      if(atts.filter(function(a){return a.doc||a.pending}).length>=3){ toast('الحد الأقصى 3 ملفات في الرسالة'); continue }
+      var ph={pending:true,name:f.name}; atts.push(ph); renderPv();
+      try{
+        var r=await readDoc(f), i=atts.indexOf(ph); if(i<0) continue;
+        atts.splice(i,1);
+        if(r.pages){ toast('الملف ممسوح ضوئيًا، سأقرأ أول صفحاته كصور'); r.pages.forEach(pushImg) }
+        else if(r.text&&r.text.trim()) atts.push({doc:{name:r.name,text:r.text}});
+        else toast('الملف فارغ: '+f.name);
+      }catch(x){ var j=atts.indexOf(ph); if(j>=0) atts.splice(j,1); toast('تعذّرت قراءة '+f.name+' (النوع غير مدعوم أو الملف تالف)') }
+      renderPv();
+    }
+  }
 
   function persist(c){
     if(!c||!c.turns.length||c.dead) return;
@@ -2360,8 +2479,12 @@ function chatPanel(rootSel,cfg){
     c.ts=Date.now(); if(CHATS.indexOf(c)<0) CHATS.push(c); saveChats();
   }
   function refreshEmpty(){ empty.hidden=!!(cur&&cur.turns.length) }
-  function addUser(text,url){
-    var m=el('div','msg user'); if(url){var im=el('img','pic'); im.alt='صورة مرفقة'; im.src=url; m.append(im)}
+  function addUser(text,att){
+    var m=el('div','msg user');
+    (att||[]).forEach(function(a){
+      if(a.url){ var im=el('img','pic'); im.alt='صورة مرفقة'; im.src=a.url; m.append(im) }
+      else if(a.doc){ var f=el('div','fchip'); f.textContent='📄 '+a.doc.name; m.append(f) }
+    });
     m.append(document.createTextNode(text)); msgs.append(m); return m;
   }
   function addAi(){ var m=el('div','msg ai','<div class="md"><span class="dots" aria-label="جارٍ التفكير"><span></span><span></span><span></span></span></div><div class="msg-foot"></div>'); msgs.append(m); return m }
@@ -2387,8 +2510,9 @@ function chatPanel(rootSel,cfg){
   form.addEventListener('submit',async function(e){
     e.preventDefault();
     if(busy){ if(ctl) ctl.abort(); return }
-    var text=ta.value.trim(), file=attached;
-    if(!text&&!file) return;
+    var text=ta.value.trim(), A=atts.slice();
+    if(!text&&!A.length) return;
+    if(A.some(function(a){return a.pending})){ toast('انتظر حتى تنتهي قراءة الملف'); return }
     var lq=I18N.detectRequest(text); if(lq&&lq!==I18N.code()) I18N.set(lq);
     var at=scope();
     var sm=await samplePromise;
@@ -2396,25 +2520,32 @@ function chatPanel(rootSel,cfg){
     if(!sm){ $('#banner').hidden=false; toast(ERR.unavailable); return }
     var sys=cfg.getSystem?cfg.getSystem():cfg.system, kind=cfg.kind?cfg.kind():cfg.id;
     sm=Ext.wrap(sm,kind,function(t){ if(bub){ bub._phase=null; setPhase(bub,t) } });
-    var content=text||I18N.tr(cfg.imageDefault||'')||'';
-    var SYSX=sys+dateLine()+I18N.rule()+(mode==='fast'?'\n\nوضع سريع: أجب مباشرة وبإيجاز ودون مقدمات.':'');
-    var wantSearch=useSearch&&kind!=='islam'&&(mode!=='fast'||/اليوم|حالي|الآن|الان|أحدث|احدث|آخر|اخبار|أخبار|سعر|نتيجة|مباراة|202[5-9]|الطقس|today|latest|news|price/i.test(content));
-    var url=file?attachUrl:'';
+    var imgs=A.filter(function(a){return a.file}).map(function(a){return a.file}), docs=A.filter(function(a){return a.doc});
+    var content=text||(docs.length?I18N.tr('لخّص لي محتوى الملف المرفق وأهم ما فيه.'):imgs.length?I18N.tr(cfg.imageDefault||'اشرح لي هذه الصورة.'):'')||'';
+    var ctxTxt='', budget=90000;
+    docs.forEach(function(a){ if(budget<=0) return; var t=a.doc.text.slice(0,Math.min(40000,budget)); budget-=t.length; ctxTxt+='\n\n[ملف مرفق: '+a.doc.name+(a.doc.text.length>t.length?' — الجزء الأول فقط لطول الملف':'')+']\n'+t+'\n[نهاية الملف]' });
+    var eff=mode; if(eff==='fast'&&(A.length||content.length>350||/حلل|قارن|بالتفصيل|برمج|اكتب كود|خطة|لخص|لخّص|ترجم|اشرح|analy|compare|explain|code|plan|summar|translate/i.test(content))) eff='smart';
+    var SYSX=sys+dateLine()+I18N.rule()+(eff==='fast'?'\n\nوضع سريع: أجب مباشرة وبإيجاز ودون مقدمات.':'')+(A.length?'\n\nأرفق المستخدم ملفات أو صورًا مع رسالته. اعتمد على محتواها الفعلي، واقتبس منها عند الحاجة، ولا تخترع ما لا يظهر فيها، وإن كان جزء منها غير واضح فاذكر ذلك صراحة.':'');
+    var wantSearch=useSearch&&kind!=='islam'&&!docs.length&&(eff!=='fast'||/اليوم|حالي|الآن|الان|أحدث|احدث|آخر|اخبار|أخبار|سعر|نتيجة|مباراة|202[5-9]|الطقس|today|latest|news|price/i.test(content));
     ta.value=''; autosize(); refreshEmptyTo(true);
-    addUser(content,url);
+    addUser(content,A);
     var C=cur||{id:uid(),scope:scope(),title:content.replace(/\s+/g,' ').slice(0,45),turns:[],ts:0,pin:false};
     cur=C; ls('mudex:cur:'+C.scope,C.id);
-    C.turns.push({role:'user',content:file?content+'\n[صورة مرفقة]':content}); persist(C);
-    attached=null; attachUrl=''; pv.hidden=true; pv.innerHTML='';   // object URL stays alive for the bubble
-    var hist=C.turns.slice(mode==='fast'?-8:-14); while(hist.length&&hist[0].role!=='user') hist.shift();
+    var mark=(imgs.length?'\n[صور مرفقة: '+imgs.length+']':'')+(docs.length?'\n[ملفات مرفقة: '+docs.map(function(a){return a.doc.name}).join('، ')+']':'');
+    var turn={role:'user',content:content+mark}; if(ctxTxt) turn.ctx=ctxTxt.slice(0,30000); C.turns.push(turn); persist(C);
+    atts=[]; renderPv();   // object URLs stay alive for the bubble
+    var hs=C.turns.slice(eff==='fast'?-8:-14); while(hs.length&&hs[0].role!=='user') hs.shift();
+    var hist=hs.map(function(t){return {role:t.role,content:t.content}}), left=2;
+    for(var hi=hs.length-2;hi>=0;hi--){ if(hs[hi].ctx&&left>0){ hist[hi].content=hs[hi].content+hs[hi].ctx; left-- } }
+    if(ctxTxt&&hist.length) hist[hist.length-1].content=content+mark+ctxTxt;
     var input=[{role:'user',content:SYSX}].concat(hist);
     var bub=addAi(); scrollEnd();
     var my=ctl=new AbortController(); setBusy(true);
-    var md_=mode, stage=1;
+    var md_=eff, stage=1;
     try{
       var base={signal:my.signal,cache:false,temp:(kind==='code'?0.2:(kind==='islam'||kind==='solve')?0.1:md_==='fast'?0.5:0.3)};
       var tier=md_==='fast'?'quick':(kind==='code'?'complex':'default');
-      if(file) base.images=file;
+      if(imgs.length) base.images=imgs;
       var r;
       if(md_==='deep'){
         setPhase(bub,'الخطوة 1 من 2: جمع المعلومات وتحليلها…');
