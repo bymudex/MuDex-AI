@@ -1,9 +1,9 @@
 {
-  "name": "MuDex AI",
-  "short_name": "MuDex",
+  "name": "\u202aMuDex AI+\u202c\u200e",
+  "short_name": "\u202aMuDex AI+\u202c\u200e",
   "description": "مساعد ذكاء اصطناعي وأدوات قص وتحسين الصور",
   "lang": "ar",
-  "dir": "rtl",
+  "dir": "ltr",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
