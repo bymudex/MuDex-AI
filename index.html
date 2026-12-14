@@ -157,6 +157,15 @@
   setTimeout(function () { ORDER.forEach(function (n) { var t = cfg.stat[n]; if (cfg.keys[n] && t && !t.ok && !t.warn) testOne(n); }); }, 3500);
 
   /* ---------- طلب واحد لمزود واحد ---------- */
+  /* حارس التجمّد: لو المزود/الـWorker سكت أو علّق نقطع ونجرّب غيره بدل ما يفضل الشات واقف */
+  function guard(signal, firstMs) {
+    var ac = new AbortController(), t = null, dead = false;
+    function kill() { dead = true; try { ac.abort(); } catch (e) {} }
+    function arm(ms) { clearTimeout(t); t = setTimeout(kill, ms); }
+    if (signal) { if (signal.aborted) kill(); else signal.addEventListener('abort', function () { clearTimeout(t); try { ac.abort(); } catch (e) {} }, { once: true }); }
+    arm(firstMs);
+    return { signal: ac.signal, beat: function () { if (!dead) arm(35e3); }, done: function () { clearTimeout(t); }, stalled: function () { return dead; } };
+  }
   async function callOne(name, tier, msgs, image, signal, maxOverride, opts) {
     var cands = modelCands(name, tier, !!image), last = null;
     for (var i = 0; i < cands.length; i++) {
@@ -183,8 +192,8 @@
       headers = Object.assign({ 'content-type': 'application/json' }, gemH());
       var gc = { maxOutputTokens: maxOut };
       if (!opts.noThink && !(cfg.nt && cfg.nt[model])) {
-        if (/gemini-2\.5/.test(model) && !/pro/.test(model)) gc.thinkingConfig = { thinkingBudget: tier === 'quick' ? 0 : tier === 'complex' ? 4096 : 1024 };
-        else if (/gemini-(flash|[3-9])/.test(model) || /latest/.test(model)) gc.thinkingConfig = { thinkingLevel: tier === 'complex' ? 'medium' : 'low' };
+        if (/gemini-2\.5/.test(model) && !/pro/.test(model)) gc.thinkingConfig = { thinkingBudget: tier === 'quick' ? 0 : tier === 'complex' ? 8192 : 2048 };
+        else if (/gemini-(flash|[3-9])/.test(model) || /latest/.test(model)) gc.thinkingConfig = { thinkingLevel: tier === 'complex' ? 'high' : tier === 'quick' ? 'low' : 'medium' };
       }
       if (typeof opts.temp === 'number' && /gemini-2/.test(model)) gc.temperature = opts.temp;
       body = { contents: contents, generationConfig: gc };
@@ -198,26 +207,27 @@
       if (typeof opts.temp === 'number') body.temperature = opts.temp;
       if (/gpt-oss/.test(model)) body.reasoning_effort = tier === 'quick' ? 'low' : tier === 'complex' ? 'high' : 'medium';
     }
+    var gd = guard(signal, tier === 'complex' ? 9e4 : 5e4);
     var res, sfx = name === 'gemini' ? '/v1beta/models/' + encodeURIComponent(model) + ':streamGenerateContent?alt=sse' : '/chat/completions';
     var styles = viaWk(name) ? WK[name] : null, n0 = styles ? (((cfg.ps || {})[name] | 0) % styles.length) : 0, tries = styles ? styles.length : 1, usedIdx = n0;
     for (var ti = 0; ti < tries; ti++) {
       usedIdx = styles ? (n0 + ti) % tries : 0;
       var u2 = styles ? styles[usedIdx] + sfx : url;
-      try { res = await fetch(u2, { method: 'POST', headers: headers, body: JSON.stringify(body), signal: signal }); }
+      try { res = await fetch(u2, { method: 'POST', headers: headers, body: JSON.stringify(body), signal: gd.signal }); }
       catch (e) {
         if (signal && signal.aborted) throw e;
         res = null;
         if (name === 'gemini' && viaWk(name)) { /* ربما الـ Worker لا يسمح بهيدر Authorization: جرّب x-goog-api-key */
-          try { res = await fetch(u2, { method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': 'proxy' }, body: JSON.stringify(body), signal: signal }); }
+          try { res = await fetch(u2, { method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': 'proxy' }, body: JSON.stringify(body), signal: gd.signal }); }
           catch (e2) { if (signal && signal.aborted) throw e2; res = null; }
         }
-        if (!res) { if (ti === tries - 1) throw { net: true }; continue; }
+        if (!res) { if (ti === tries - 1) { gd.done(); throw { net: true }; } continue; }
       }
       if (res.status === 404 && ti < tries - 1) continue;
       break;
     }
     if (res.ok && styles && usedIdx !== n0) { cfg.ps = cfg.ps || {}; cfg.ps[name] = usedIdx; save(); }
-    grabQ(name, res);
+    grabQ(name, res); res._gd = gd; if (!res.ok) gd.done();
     if (!res.ok) { var t = ''; try { t = (await res.text()).slice(0, 300); } catch (e) {}
       if (name === 'gemini' && res.status === 400 && /thinking|tool|search/i.test(t) && !(opts.noThink && !opts.search)) { (cfg.nt = cfg.nt || {})[model] = 1; save(); return callModel(name, model, msgs, image, signal, maxOverride, { noThink: true, search: false }, tier); }
       if (res.status === 413 && maxOut > 1000) return callModel(name, model, msgs, image, signal, Math.floor(maxOut / 2), opts, tier); /* الطلب أكبر من حد المزود */
@@ -230,7 +240,7 @@
   var OSTOP = { stop: 'end_turn', length: 'max_tokens', content_filter: 'refusal' };
 
   async function readStream(res, kind, onText) {
-    var reader = res.body.getReader(), dec = new TextDecoder(), buf = '', text = '', stop = null, e2 = null, srcs = [];
+    var reader = res.body.getReader(), dec = new TextDecoder(), buf = '', text = '', stop = null, e2 = null, srcs = [], gd = res._gd;
     function handle(part) {
       var line = part.split('\n').filter(function (l) { return l.indexOf('data:') === 0; })[0];
       if (!line) return;
@@ -251,12 +261,13 @@
     }
     try {
       for (;;) {
-        var r = await reader.read(); if (r.done) break;
+        var r = await reader.read(); if (gd) gd.beat(); if (r.done) break;
         buf += dec.decode(r.value, { stream: true }).replace(/\r\n/g, '\n');
         var parts = buf.split('\n\n'); buf = parts.pop(); parts.forEach(handle);
       }
       if (buf.trim()) handle(buf);
-    } catch (e) { e.partial = text; throw e; }
+    } catch (e) { if (gd) gd.done(); if (e && typeof e === 'object') e.partial = text; throw e; }
+    if (gd) gd.done();
     if (srcs.length && text) { text += '\n\n**المصادر:** ' + srcs.map(function (s) { return '[' + s[0].replace(/[\[\]]/g, '') + '](' + s[1] + ')'; }).join(' · '); onText(text); }
     return { text: text, stop: stop, err: e2 };
   }
@@ -294,6 +305,7 @@
         r = await readStream(res, name === 'gemini' ? 'gemini' : 'openai', function (t) { if (opts.onText) { try { opts.onText({ text: t }); } catch (x) {} } });
       } catch (e) {
         if (signal && signal.aborted) throw err('cancelled', { text: e.partial || '' });
+        cool[name] = Date.now() + (e.partial ? 15e3 : 2e4);
         if (e.partial) throw err('upstream_error', { text: e.partial });
         fails.push('net'); continue;
       }
@@ -546,6 +558,13 @@
     }
     if (!Object.keys(cfg.keys).length) openSettings();
   }
+  window.MDX_USAGE = function () {
+    return ['gemini', 'groq', 'openrouter'].map(function (n) {
+      var q = quotaOf(n), u = cfg.use[n], used = u && u.day === today() ? u.n : 0, lim = DAILY[n];
+      if (q.real && q.lim > 0) { lim = q.lim; used = Math.max(0, q.lim - q.rem); }
+      return { n: n, label: (P[n] && P[n].label) || n, used: used, lim: lim };
+    });
+  };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initUI); else initUI();
 })();
 
@@ -1012,7 +1031,7 @@ if(document.readyState==="complete")hide();else addEventListener("load",hide);se
           <label for="pjInstr">تعليمات المشروع (البرومبت الثابت)</label><textarea class="f" id="pjInstr" maxlength="20000" placeholder="مثال: أنا بعمل موقع لمحل ملابس. استخدم دايمًا ألوان هادئة، والكود يكون ملف HTML واحد، واشرح بالعامية المصرية."></textarea>
           <label>ملفات المشروع (نصوص وأكواد فقط)</label>
           <input type="file" id="pjFile" multiple hidden accept=".txt,.md,.csv,.json,.html,.htm,.css,.js,.ts,.jsx,.tsx,.py,.java,.c,.cpp,.cs,.php,.rb,.go,.rs,.kt,.swift,.sql,.xml,.yml,.yaml,.sh">
-          <button type="button" class="btn" id="pjAdd">📎 أضف ملفات</button><div class="pj-files" id="pjFiles"></div>
+          <button type="button" class="btn" id="pjAdd"><svg class="ic" viewBox="0 0 24 24"><path d="M20 11l-8 8a5 5 0 0 1-7-7l9-9a3.3 3.3 0 0 1 5 5l-9 9a1.7 1.7 0 0 1-2.5-2.5L15 7"/></svg> أضف ملفات</button><div class="pj-files" id="pjFiles"></div>
           <div class="row"><button type="button" class="btn primary" id="pjSave">حفظ المشروع</button></div>
         </details>
       </div>
@@ -1076,7 +1095,7 @@ if(document.readyState==="complete")hide();else addEventListener("load",hide);se
         <textarea rows="1" id="sTa" aria-label="رسالتك" placeholder="صف صورة جديدة، أو اطلب تعديلًا على الحالية…"></textarea>
         <button type="submit" class="send" id="sSend" aria-label="إرسال"></button>
       </div>
-      <div class="composer-foot"><span class="cfl"><select id="sStyle" aria-label="الأسلوب"><option value="رسم توضيحي سينمائي غني بالتفاصيل">توضيحي</option><option value="شعار بسيط واحترافي">شعار</option><option value="مشهد طبيعي بتدرجات ناعمة">طبيعة</option><option value="إنفوجرافيك واضح ومنظم">إنفوجرافيك</option><option value="أيقونة حديثة">أيقونة</option><option value="ملصق فني بتكوين جريء">ملصق</option><option value="زخرفة هندسية دقيقة بأنماط متكررة">زخرفة</option><option value="كرتوني مرح بخطوط واضحة">كرتون</option></select><button type="button" class="link" id="sSizeBtn">📐 1600×900</button><button type="button" class="link" id="sModeBtn"></button></span><span class="cfl"><button type="button" class="link" id="sUndo">تراجع</button><button type="button" class="link" id="sNew">صورة جديدة</button></span></div>
+      <div class="composer-foot"><span class="cfl"><select id="sStyle" aria-label="الأسلوب"><option value="رسم توضيحي سينمائي غني بالتفاصيل">توضيحي</option><option value="شعار بسيط واحترافي">شعار</option><option value="مشهد طبيعي بتدرجات ناعمة">طبيعة</option><option value="إنفوجرافيك واضح ومنظم">إنفوجرافيك</option><option value="أيقونة حديثة">أيقونة</option><option value="ملصق فني بتكوين جريء">ملصق</option><option value="زخرفة هندسية دقيقة بأنماط متكررة">زخرفة</option><option value="كرتوني مرح بخطوط واضحة">كرتون</option></select><button type="button" class="link" id="sSizeBtn"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17L17 3l4 4L7 21z"/><path d="M7 13l2 2M10 10l2 2M13 7l2 2"/></svg> 1600×900</button><button type="button" class="link" id="sModeBtn"></button></span><span class="cfl"><button type="button" class="link" id="sUndo">تراجع</button><button type="button" class="link" id="sNew">صورة جديدة</button></span></div>
     </form>
   </section>
 
@@ -1092,14 +1111,14 @@ if(document.readyState==="complete")hide();else addEventListener("load",hide);se
         <div><label for="vStyle">الأسلوب</label><select id="vStyle"><option value="سينمائي بإضاءة درامية">سينمائي</option><option value="كرتوني مرح بألوان زاهية">كرتوني</option><option value="رسم مسطح أنيق بألوان هادئة">مسطح</option><option value="ألوان مائية ناعمة">ألوان مائية</option></select></div>
       </div>
       <label>مقاس الفيديو (العرض × الطول بالبكسل)</label><div class="sizebox" id="vSizeBox"></div>
-      <details class="card" id="vVoBox" style="margin:10px 0;padding:10px 12px"><summary style="cursor:pointer;font-weight:700">🎙 الأصوات والتعليق الصوتي</summary>
+      <details class="card" id="vVoBox" style="margin:10px 0;padding:10px 12px"><summary style="cursor:pointer;font-weight:700"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg> الأصوات والتعليق الصوتي</summary>
         <div class="grid3" style="margin-top:8px">
           <div><label for="vVoice">صوت المتصفح (للمعاينة)</label><select id="vVoice"><option value="">تلقائي</option></select></div>
           <div><label for="vRate">سرعة الكلام</label><select id="vRate"><option value="0.8">بطيء</option><option value="0.9">هادئ</option><option value="1" selected>عادي</option><option value="1.15">سريع</option></select></div>
         </div>
         <p class="note" style="margin:8px 0 4px">لإضافة صوت من موقع خارجي (ElevenLabs أو غيره): ولّد الصوت هناك ونزّله MP3 أو WAV ثم ارفعه هنا. ملف واحد = تعليق على كل الفيديو من أوله. عدة ملفات = ملف لكل مشهد بالترتيب (سمّها 1 و2 و3…) ويتمدّد كل مشهد ليكتمل صوته. الصوت المرفوع يُدمج داخل الفيديو عند التسجيل، أما صوت المتصفح فللتشغيل فقط ولا يدخل الملف.</p>
         <input type="file" id="vVoFile" accept="audio/*" multiple hidden>
-        <div class="row" style="margin-top:6px"><button type="button" class="btn" id="vVoPick">➕ أضف ملفات صوت</button><button type="button" class="btn" id="vVoClear" hidden>حذف الأصوات</button></div>
+        <div class="row" style="margin-top:6px"><button type="button" class="btn" id="vVoPick"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg> أضف ملفات صوت</button><button type="button" class="btn" id="vVoClear" hidden>حذف الأصوات</button></div>
         <p class="note" id="vVoInfo"></p>
       </details>
       <div class="row"><button type="button" class="btn primary" id="vGo">ولّد الفيديو</button><button type="button" class="btn" id="vStop" hidden>إيقاف</button></div>
@@ -1108,7 +1127,7 @@ if(document.readyState==="complete")hide();else addEventListener("load",hide);se
       <div class="pic-out" id="vOut" hidden>
         <canvas id="vCv" style="display:block;width:100%;height:auto;border-radius:14px;border:1px solid var(--line);background:#000"></canvas>
         <video id="vVid" controls playsinline hidden style="display:block;width:100%;border-radius:14px;border:1px solid var(--line);background:#000"></video>
-        <div class="row"><button type="button" class="btn primary" id="vSave" hidden>حفظ الفيديو</button><button type="button" class="btn" id="vTalk" hidden>🔊 تشغيل مع التعليق الصوتي</button><button type="button" class="btn" id="vRe" hidden>أعد التسجيل</button><button type="button" class="btn" id="vFrame" hidden>لقطة PNG</button><button type="button" class="btn" id="vScenes" hidden>صور المشاهد</button><button type="button" class="btn" id="vTxt" hidden>السيناريو txt</button></div>
+        <div class="row"><button type="button" class="btn primary" id="vSave" hidden>حفظ الفيديو</button><button type="button" class="btn" id="vTalk" hidden><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/></svg> تشغيل مع التعليق الصوتي</button><button type="button" class="btn" id="vRe" hidden>أعد التسجيل</button><button type="button" class="btn" id="vFrame" hidden>لقطة PNG</button><button type="button" class="btn" id="vScenes" hidden>صور المشاهد</button><button type="button" class="btn" id="vTxt" hidden>السيناريو txt</button></div>
       </div>
     </div>
   </section>
@@ -1117,28 +1136,28 @@ if(document.readyState==="complete")hide();else addEventListener("load",hide);se
     <div class="card" id="fxHub">
       <h2>قص الصور وتحسين الجودة</h2>
       <p class="sub">قص خلفية الصور بالذكاء الاصطناعي مع تحكم باللمس، ورفع جودة الصور بمعالجة التفاصيل والبكسلات. اختر الأداة التي تريدها.</p>
-      <div class="row" style="margin-top:0;gap:6px"><button type="button" class="btn primary" id="hubImg" aria-pressed="true">🖼 قص خلفية الصور</button><button type="button" class="btn" id="hubUp" aria-pressed="false">✨ رفع الجودة</button></div>
+      <div class="row" style="margin-top:0;gap:6px"><button type="button" class="btn primary" id="hubImg" aria-pressed="true"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="M4 18l5-5 4 4 3-3 4 4"/></svg> قص خلفية الصور</button><button type="button" class="btn" id="hubUp" aria-pressed="false"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l2 6 6 2-6 2-2 6-2-6-6-2 6-2z"/></svg> رفع الجودة</button></div>
     </div>
 
     <div class="card" id="bgCard" style="margin-top:14px">
       <h2>قص خلفية الصور</h2>
       <p class="sub">ارفع صورة (شخص، منتج، شعار، شخصية) وسيفصل الجسم الأساسي عن الخلفية بالذكاء الاصطناعي ويعطيك صورة بخلفية شفافة، أو بأي لون أو صورة تختارها. أول مرة يحمّل النموذج من الإنترنت وهو كبير، ثم يُحفظ في المتصفح ولا يحمّله مرة أخرى. أسرع على الأجهزة التي تدعم WebGPU.</p>
       <input type="file" id="bgFile" accept="image/*" hidden>
-      <div class="row" style="margin-top:0"><button type="button" class="btn primary" id="bgPick">📎 اختر صورة</button><span class="note" id="bgName"></span></div>
+      <div class="row" style="margin-top:0"><button type="button" class="btn primary" id="bgPick"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11l-8 8a5 5 0 0 1-7-7l9-9a3.3 3.3 0 0 1 5 5l-9 9a1.7 1.7 0 0 1-2.5-2.5L15 7"/></svg> اختر صورة</button><span class="note" id="bgName"></span></div>
       <div id="bgWork" hidden>
         <div class="pic-out"><canvas id="bgCv" style="display:block;width:100%;height:auto;border-radius:14px;border:1px solid var(--line);background:repeating-conic-gradient(#8885 0 25%,transparent 0 50%) 0 0/18px 18px"></canvas></div>
-        <div id="bgTools" hidden><div class="row" style="gap:6px;margin:8px 0 0"><button type="button" class="btn primary" data-tl="cmp">↔ مقارنة</button><button type="button" class="btn" data-tl="del">🎯 احذف عنصرًا</button><button type="button" class="btn" data-tl="keep">✋ أبقِ عنصرًا</button><button type="button" class="btn" data-tl="era">🧽 ممحاة</button><button type="button" class="btn" data-tl="res">🖌 استعادة</button><button type="button" class="btn" id="bgUndo">↩ تراجع</button></div><p class="note" id="bgTlNote">المس العنصر الذي تريد حذفه أو إبقاءه، أو استخدم الممحاة والاستعادة بالسحب على الصورة.</p><label for="bgBrush">حجم الفرشاة وحساسية اللمس</label><input type="range" id="bgBrush" min="4" max="80" value="30" style="width:100%"></div>
+        <div id="bgTools" hidden><div class="row" style="gap:6px;margin:8px 0 0"><button type="button" class="btn primary" data-tl="cmp"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h15l-3-3M20 16H5l3 3"/></svg> مقارنة</button><button type="button" class="btn" data-tl="del"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.2"/></svg> احذف عنصرًا</button><button type="button" class="btn" data-tl="keep"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 12V6a1.5 1.5 0 0 1 3 0v5V4.5a1.5 1.5 0 0 1 3 0V11V6a1.5 1.5 0 0 1 3 0v8a6 6 0 0 1-6 6h-1a5 5 0 0 1-4-2l-3-4a1.6 1.6 0 0 1 2.5-2L8 15"/></svg> أبقِ عنصرًا</button><button type="button" class="btn" data-tl="era"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16l9-10 7 6-6 7H8z"/><path d="M8 20h12"/></svg> ممحاة</button><button type="button" class="btn" data-tl="res"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 4l-9 9"/><path d="M9.5 12.5c-2.5 0-4 1.5-4 4 0 1.5-.8 2.5-2 3 3 1 7 .5 8-2 .7-1.6.2-3.4-2-5z"/></svg> استعادة</button><button type="button" class="btn" id="bgUndo"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7L4 12l5 5"/><path d="M4 12h9a5 5 0 0 1 0 8H8"/></svg> تراجع</button></div><p class="note" id="bgTlNote">المس العنصر الذي تريد حذفه أو إبقاءه، أو استخدم الممحاة والاستعادة بالسحب على الصورة.</p><label for="bgBrush">حجم الفرشاة وحساسية اللمس</label><input type="range" id="bgBrush" min="4" max="80" value="30" style="width:100%"></div>
         <div class="pbox" style="margin:10px 0"><label for="bgPrompt">اكتب ما تريده</label>
           <textarea class="f" id="bgPrompt" rows="2" placeholder="مثال: احذف الخلفية وخلّها شفافة، أو: ضع خلفية زرقاء مع ظل ناعم، أو: اترك الشخص فقط بخلفية بيضاء"></textarea>
           <div class="row" id="bgChips" style="margin-top:6px;gap:6px"></div>
-          <div class="row" style="margin-top:6px"><button type="button" class="btn" id="bgManual">⚙ تحكم يدوي</button></div>
+          <div class="row" style="margin-top:6px"><button type="button" class="btn" id="bgManual"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M18.4 5.6l-1.8 1.8M7.4 16.6l-1.8 1.8"/></svg> تحكم يدوي</button></div>
           <p class="note" id="bgPlan"></p></div>
         <div class="grid3">
           <div><label for="bgMode">طريقة القص</label><select id="bgMode"><option value="ai" selected>ذكاء اصطناعي (الأقوى)</option><option value="color">بلون الخلفية (بلا إنترنت)</option></select></div>
           <div><label for="bgBg">الخلفية الجديدة</label><select id="bgBg"><option value="trans" selected>شفافة</option><option value="white">أبيض</option><option value="black">أسود</option><option value="green">كروما أخضر</option><option value="blue">كروما أزرق</option><option value="custom">لون مخصص</option><option value="img">صورة</option></select></div>
           <div><label for="bgFmt">صيغة الحفظ</label><select id="bgFmt"><option value="png" selected>PNG</option><option value="webp">WebP</option><option value="jpg">JPG (بلا شفافية)</option></select></div>
         </div>
-        <div class="row" id="bgBgRow" hidden style="margin-top:8px"><input type="color" id="bgCol" value="#ff00ff" style="width:48px;height:38px;border:1px solid var(--line);border-radius:10px;background:var(--bg);padding:2px"><button type="button" class="btn" id="bgImgBtn" hidden>🖼 اختر صورة الخلفية</button><input type="file" id="bgImgFile" accept="image/*" hidden></div>
+        <div class="row" id="bgBgRow" hidden style="margin-top:8px"><input type="color" id="bgCol" value="#ff00ff" style="width:48px;height:38px;border:1px solid var(--line);border-radius:10px;background:var(--bg);padding:2px"><button type="button" class="btn" id="bgImgBtn" hidden><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="M4 18l5-5 4 4 3-3 4 4"/></svg> اختر صورة الخلفية</button><input type="file" id="bgImgFile" accept="image/*" hidden></div>
         <label for="bgFeather">نعومة الحواف <b id="bgFeatherV"></b></label><input type="range" id="bgFeather" min="0" max="12" value="1" style="width:100%">
         <label for="bgShrink">تقليص الحواف (يزيل الهالة البيضاء) <b id="bgShrinkV"></b></label><input type="range" id="bgShrink" min="0" max="6" value="0" style="width:100%">
         <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="bgShadow"><span>ظل ناعم تحت الجسم (مثل تطبيقات صور المنتجات)</span></label>
@@ -1156,7 +1175,7 @@ if(document.readyState==="complete")hide();else addEventListener("load",hide);se
       <h2>رفع جودة الصور والفيديو</h2>
       <p class="sub">ارفع صورة وسأكبّرها بدقة أعلى. وضع الذكاء الاصطناعي يعيد رسم الخطوط والتفاصيل فعليًا وليس مجرد تكبير: «أنمي ورسوم» يحتاج الملف realesr-anime-x4.onnx، و«صور واقعية» يحتاج الملف realesr-general-x4v3.onnx، وكلاهما بجانب index.html. والوضع الكلاسيكي سريع ولا يحتاج ملفات. يمكنك أيضًا إزالة الضوضاء وتحسين الإضاءة والألوان تلقائيًا. المعالجة كلها داخل متصفحك ولا يُرفع شيء لأي موقع.</p>
       <input type="file" id="upFile" accept="image/*" hidden>
-      <div class="row" style="margin-top:0"><button type="button" class="btn primary" id="upPick">📎 اختر صورة</button><span class="note" id="upName"></span></div>
+      <div class="row" style="margin-top:0"><button type="button" class="btn primary" id="upPick"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11l-8 8a5 5 0 0 1-7-7l9-9a3.3 3.3 0 0 1 5 5l-9 9a1.7 1.7 0 0 1-2.5-2.5L15 7"/></svg> اختر صورة</button><span class="note" id="upName"></span></div>
       <div id="upWork" hidden>
         <div class="pic-out"><canvas id="upCv" style="display:block;width:100%;height:auto;border-radius:14px;border:1px solid var(--line);background:#222"></canvas></div>
         <input type="range" id="upSplit" min="0" max="100" value="50" style="width:100%" hidden aria-label="مقارنة الأصل بالنتيجة">
@@ -1408,6 +1427,270 @@ return {SYSTEM:SYSTEM,NOTES_SITE:NOTES_SITE,FINAL_SITE:FINAL_SITE,intent:intent,
 })();
 
 </script>
+<style id="mdx-v2-css">
+.ic{width:1.15em;height:1.15em;vertical-align:-.2em;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.dr-act .ic,.fb .ic,.link .ic,.btn .ic{width:1.2em;height:1.2em}
+.agx{border:1px solid var(--line);background:var(--surface);border-radius:14px;padding:12px;display:flex;flex-direction:column;gap:10px;margin:2px 0 8px}
+.agx-now{display:flex;align-items:center;gap:8px;font-weight:700;font-size:15px;line-height:1.5}
+.agx-now .dots{padding:0;flex:none}
+.agx-now small{margin-inline-start:auto;color:var(--muted);font-weight:400;font-size:12.5px;white-space:nowrap}
+.agx-read{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:5px;font-size:13.5px;color:var(--muted)}
+.agx-read li{display:flex;gap:7px;align-items:flex-start;line-height:1.55}
+.agx-read .ic{color:var(--accent);margin-top:3px}
+.agx-cards{display:flex;gap:8px;flex-wrap:wrap}
+.agx-card{flex:1 1 130px;min-width:120px;display:flex;align-items:center;gap:9px;border:1px solid var(--line);background:var(--bg);border-radius:12px;padding:9px 10px;color:var(--fg);font:inherit;text-align:start}
+button.agx-card{cursor:pointer}
+button.agx-card:hover{background:var(--surface-2)}
+.agx-card.w{border-color:var(--accent);animation:agxp 1.4s ease-in-out infinite}
+@keyframes agxp{50%{box-shadow:0 0 0 3px var(--accent-soft)}}
+.agx-tag{flex:none;min-width:40px;text-align:center;font-size:11.5px;font-weight:800;border-radius:7px;padding:4px 6px;color:#fff;letter-spacing:.3px;direction:ltr}
+.agx-card b{display:block;font-size:13.5px}
+.agx-card .s{display:block;font-size:12px;color:var(--muted);font-weight:400}
+.agx.done{flex-direction:row;align-items:center;flex-wrap:wrap}
+.agx.done .agx-cards{flex:1 1 220px}
+.agx-prev{flex:none;border:0;background:var(--accent);color:var(--accent-ink);border-radius:999px;padding:10px 18px;font:inherit;font-weight:700;cursor:pointer;display:inline-flex;gap:6px;align-items:center;margin-inline-start:auto}
+.codewrap.fold:not(.open) pre{display:none}
+#gModal .ub{text-align:start;margin:2px 0 16px;padding:12px;border:1px solid var(--line);border-radius:14px;background:var(--surface)}
+#gModal .ub h4{margin:0 0 8px;font-size:14px;display:flex;justify-content:space-between;gap:8px}
+#gModal .ub h4 span{color:var(--muted);font-weight:400}
+.ub-bar{display:flex;gap:3px;height:14px;border-radius:999px;overflow:hidden;direction:rtl}
+.ub-seg{position:relative;overflow:hidden;display:block;min-width:6px}
+.ub-seg::before{content:"";position:absolute;inset:0;background:var(--c);opacity:.22}
+.ub-seg b{position:absolute;top:0;bottom:0;right:0;background:var(--c);display:block}
+.ub-leg{list-style:none;margin:10px 0 0;padding:0;display:flex;flex-direction:column;gap:6px;font-size:13px}
+.ub-leg li{display:flex;align-items:center;gap:8px}
+.ub-leg i{width:10px;height:10px;border-radius:50%;background:var(--c);flex:none}
+.ub-leg em{margin-inline-start:auto;font-style:normal;color:var(--muted);text-align:end}
+.ub-leg em b{color:var(--fg)}
+.ub-note{margin:8px 0 0!important;font-size:12px!important;line-height:1.6!important}
+.ub-total{color:var(--fg);font-size:20px;font-weight:800;margin-inline-end:2px}
+.ub-seg.out::before{opacity:.5}
+.ub-leg u{text-decoration:none;font-size:11px;font-weight:700;border-radius:6px;padding:1px 6px;margin-inline-start:4px;background:var(--surface-2)}
+.ub-leg u.bad{color:#d92d20}.ub-leg u.warn{color:#b54708}
+.agx.done{position:sticky;top:calc(var(--stk,48px) + env(safe-area-inset-top,0px) + 6px);z-index:8;box-shadow:0 6px 18px rgba(0,0,0,.14)}
+.ic-w{display:inline-flex;vertical-align:middle}
+.dotc{display:inline-block;width:.7em;height:.7em;border-radius:50%;vertical-align:baseline;margin-inline:2px}
+</style>
+<script>
+/* MuDex v2: أيقونات SVG، عرض بناء حي بكروت الملفات، قراءة ZIP/7z، وشريط الاستهلاك */
+window.MDX_IC=(function(){
+  var up='<path d="M7 11v9H4v-9h3zM7 11l4-8c1.5 0 2.5 1 2.2 2.6L12.8 9H19a2 2 0 0 1 2 2.4l-1.4 7A2 2 0 0 1 17.6 20H7"/>';
+  var P={
+    trash:'<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/>',
+    pencil:'<path d="M4 20l1-4L16.5 4.5a2 2 0 0 1 3 3L8 19l-4 1z"/><path d="M14 7l3 3"/>',
+    pin:'<path d="M9 3h6l-1 6 3 3v2H7v-2l3-3-1-6zM12 14v7"/>',
+    x:'<path d="M6 6l12 12M18 6L6 18"/>',
+    file:'<path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4"/>',
+    folder:'<path d="M3 6h6l2 2h10v11H3z"/>',
+    clip:'<path d="M20 11l-8 8a5 5 0 0 1-7-7l9-9a3.3 3.3 0 0 1 5 5l-9 9a1.7 1.7 0 0 1-2.5-2.5L15 7"/>',
+    up:up,
+    down:'<g transform="rotate(180 12 12)">'+up+'</g>',
+    check:'<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+    clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+    eye:'<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+    zip:'<path d="M5 4h14v16H5z"/><path d="M12 4v3M12 9v2M12 13v2"/><rect x="10" y="15" width="4" height="4" rx="1"/>'
+  };
+  function ic(n){ return '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">'+(P[n]||'')+'</svg>' }
+  var o={ic:ic}; Object.keys(P).forEach(function(k){ o[k]=ic(k) }); return o;
+})();
+
+/* أي زر نصه × أو ✕ يتحول لرسمة X */
+(function(){
+  function fixBtn(b){ var t=(b.textContent||'').trim(); if((t==='\u00d7'||t==='\u2715')&&!b.querySelector('svg')){ b.innerHTML=MDX_IC.x; if(!b.getAttribute('aria-label')) b.setAttribute('aria-label','\u0625\u063a\u0644\u0627\u0642') } }
+  function scan(r){ if(r.nodeType!==1) return; if(r.tagName==='BUTTON') fixBtn(r); else [].forEach.call(r.querySelectorAll('button'),fixBtn) }
+  function go(){ scan(document.body); new MutationObserver(function(ms){ ms.forEach(function(m){ [].forEach.call(m.addedNodes,scan) }) }).observe(document.body,{childList:true,subtree:true}) }
+  if(document.body) go(); else document.addEventListener('DOMContentLoaded',go);
+})();
+
+window.MDX_UI=(function(){
+  var E=function(s){ return String(s).replace(/[&<>"']/g,function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c] }) };
+  var TAGC={html:'#e34f26',css:'#1572b6',js:'#a67c00',ts:'#2f74c0',py:'#3776ab',json:'#6b7280',md:'#6b7280',sh:'#4b5563',php:'#6c78af',java:'#c2581a',sql:'#0d7a8a',kt:'#7f52ff',svg:'#d97706'};
+  function lang(l){ l=String(l||'').trim().split(/\s/)[0].toLowerCase(); return ({javascript:'js',jsx:'js',mjs:'js',typescript:'ts',tsx:'ts',htm:'html',python:'py',bash:'sh',shell:'sh',markdown:'md',kotlin:'kt'})[l]||l||'code' }
+  function lines(s){ s=String(s||'').trim(); return s?s.split('\n').length:0 }
+  function files(text){
+    var re=/```([^\n`]*)\n?([\s\S]*?)(```|$)/g, m, out=[];
+    while((m=re.exec(text))){ var nm=/^\s*(?:\/\/|#|\/\*|\x3c!--|--)\s*FILE:\s*([^\s*<>]+)/i.exec(m[2]); out.push({lg:lang(m[1]),code:m[2],closed:m[3]==='```',i:out.length,name:nm?nm[1]:''}); if(m.index===re.lastIndex) re.lastIndex++ }
+    return out;
+  }
+  function split(code){
+    var css=[],js=[],oc=false,oj=false;
+    var rest=code.replace(/<style\b[^>]*>([\s\S]*?)(<\/style>|$)/gi,function(_,b,e){ css.push(b); if(!e) oc=true; return '' });
+    rest=rest.replace(/<script\b(?![^>]*\bsrc=)[^>]*>([\s\S]*?)(<\/script>|$)/gi,function(_,b,e){ js.push(b); if(!e) oj=true; return '' });
+    return {html:rest,css:css.join('\n'),js:js.join('\n'),oc:oc,oj:oj};
+  }
+  function cards(fs,live){
+    var out=[];
+    fs.forEach(function(f){
+      if(f.lg==='html'){
+        var s=split(f.code), wk=live&&!f.closed;
+        out.push({t:'html',n:'\u0627\u0644\u0647\u064a\u0643\u0644 (HTML)',l:lines(s.html),w:wk&&!s.oc&&!s.oj,i:f.i});
+        if(s.css.trim()) out.push({t:'css',n:'\u0627\u0644\u062a\u0646\u0633\u064a\u0642 (CSS)',l:lines(s.css),w:wk&&s.oc,i:f.i});
+        if(s.js.trim()) out.push({t:'js',n:'\u0627\u0644\u0648\u0638\u0627\u0626\u0641 (JavaScript)',l:lines(s.js),w:wk&&s.oj,i:f.i});
+      }else out.push({t:f.lg,n:f.name||('\u0645\u0644\u0641 '+f.lg.toUpperCase()),l:lines(f.code),w:live&&!f.closed,i:f.i});
+    });
+    return out;
+  }
+  function cardHtml(c,live){
+    var col=TAGC[c.t]||'#5b6b73', tag='<span class="agx-tag" style="background:'+col+'">'+E(c.t.toUpperCase().slice(0,5))+'</span>';
+    var sub=(c.w?'\u062c\u0627\u0631\u064d \u0627\u0644\u0643\u062a\u0627\u0628\u0629\u2026 ':(live?'\u062a\u0645 \u00b7 ':''))+c.l+' \u0633\u0637\u0631';
+    var inner=tag+'<span><b>'+E(c.n)+'</b><span class="s">'+sub+'</span></span>';
+    return live?'<div class="agx-card'+(c.w?' w':'')+'">'+inner+'</div>':'<button type="button" class="agx-card" data-act="gofile" data-i="'+c.i+'">'+inner+'</button>';
+  }
+  function lastSection(h){
+    var b=h.search(/<body\b/i); if(b>=0) h=h.slice(b);
+    var re=/<!--\s*([^<>]{2,40}?)\s*-->|<(header|nav|section|main|footer|form|aside)\b[^>]*?\b(?:id|class)="([^"\s]+)/gi, m, last=null, AR={header:'\u0627\u0644\u0631\u0623\u0633',nav:'\u0627\u0644\u0642\u0627\u0626\u0645\u0629',main:'\u0627\u0644\u0645\u062d\u062a\u0648\u0649',footer:'\u0627\u0644\u062a\u0630\u064a\u064a\u0644',form:'\u0627\u0644\u0646\u0645\u0648\u0630\u062c',aside:'\u0627\u0644\u0634\u0631\u064a\u0637 \u0627\u0644\u062c\u0627\u0646\u0628\u064a'};
+    while((m=re.exec(h))) last=m[1]||(m[2]==='section'?m[3]:(AR[m[2]]||m[3]));
+    return last;
+  }
+  function nowText(fs,text,m){
+    if(m._phaseTxt&&(m._phaseAt||0)>(m._streamAt||0)&&/انقطع|تعذّر|أجرّب|أكمل بناء|فحص|أصلح|إصلاح|جولة/.test(m._phaseTxt)) return m._phaseTxt;
+    var last=fs[fs.length-1];
+    if(!last) return m._phaseTxt||'\u0623\u062d\u0644\u0651\u0644 \u0637\u0644\u0628\u0643 \u0648\u0623\u062e\u0637\u0651\u0637 \u0644\u0644\u062d\u0644';
+    if(last.closed) return /\S/.test(text.slice(text.lastIndexOf('```')+3))?'\u0623\u0643\u062a\u0628 \u0634\u0631\u062d \u0627\u0644\u0646\u062a\u064a\u062c\u0629':'\u0623\u0631\u0627\u062c\u0639 \u0627\u0644\u0643\u0648\u062f \u0627\u0644\u0630\u064a \u0643\u062a\u0628\u062a\u0647';
+    if(last.lg==='html'){
+      var s=split(last.code);
+      if(s.oc) return '\u0623\u0643\u062a\u0628 \u0627\u0644\u062a\u0646\u0633\u064a\u0642\u0627\u062a (CSS)';
+      if(s.oj) return '\u0623\u0628\u0631\u0645\u062c \u0627\u0644\u0648\u0638\u0627\u0626\u0641 (JavaScript)';
+      var sec=lastSection(s.html); return sec?'\u0623\u0628\u0646\u064a \u0642\u0633\u0645 \u00ab'+sec+'\u00bb':'\u0623\u0628\u0646\u064a \u0647\u064a\u0643\u0644 \u0627\u0644\u0635\u0641\u062d\u0629';
+    }
+    return '\u0623\u0643\u062a\u0628 \u0645\u0644\u0641 '+last.lg.toUpperCase();
+  }
+  function live(text,m){
+    var fs=files(text), c=m._ctx||{}, rd=[];
+    rd.push('\u0642\u0631\u0623\u062a \u0637\u0644\u0628\u0643: \u00ab'+E(String(c.q||'').replace(/\s+/g,' ').slice(0,70))+'\u00bb');
+    (c.files||[]).forEach(function(n){ rd.push('\u0642\u0631\u0623\u062a \u0627\u0644\u0645\u0644\u0641 \u0627\u0644\u0645\u0631\u0641\u0642: '+E(n)) });
+    if(c.imgs) rd.push('\u0641\u062d\u0635\u062a '+c.imgs+' \u0635\u0648\u0631\u0629 \u0645\u0631\u0641\u0642\u0629');
+    if(c.mode==='edit') rd.push('\u0642\u0631\u0623\u062a \u0627\u0644\u0645\u0648\u0642\u0639 \u0627\u0644\u062d\u0627\u0644\u064a \u0648\u0633\u0623\u0639\u062f\u0651\u0644 \u0627\u0644\u0645\u0637\u0644\u0648\u0628 \u0641\u0642\u0637');
+    else if(c.mode==='new') rd.push('\u0637\u0644\u0628 \u062c\u062f\u064a\u062f\u060c \u0641\u0628\u062f\u0623\u062a \u062a\u0635\u0645\u064a\u0645\u064b\u0627 \u0645\u0646 \u0627\u0644\u0635\u0641\u0631');
+    if(m._phaseTxt&&!fs.length) rd.push(E(m._phaseTxt));
+    var cs=cards(fs,true), sec=Math.round((Date.now()-(m._t0||Date.now()))/1000);
+    var h='<div class="agx"><div class="agx-now"><span class="dots"><span></span><span></span><span></span></span><span>'+E(nowText(fs,text,m))+'</span><small>'+sec+'\u062b</small></div>';
+    h+='<ul class="agx-read">'+rd.map(function(x){ return '<li>'+MDX_IC.check+'<span>'+x+'</span></li>' }).join('')+'</ul>';
+    if(cs.length) h+='<div class="agx-cards">'+cs.map(function(x){ return cardHtml(x,true) }).join('')+'</div>';
+    return h+'</div>';
+  }
+  function subOf(c){ return (c.w?'\u062c\u0627\u0631\u064d \u0627\u0644\u0643\u062a\u0627\u0628\u0629\u2026 ':'\u062a\u0645 \u00b7 ')+c.l+' \u0633\u0637\u0631' }
+  function tick(m){ var s=m.querySelector('.agx-now small'); if(s) s.textContent=Math.round((Date.now()-(m._t0||Date.now()))/1000)+'\u062b' }
+  /* تحديث بالمكان: لا نعيد رسم الكروت (يمنع وميض النقاط) إلا لو تغيّر الهيكل */
+  function paint(m,text){
+    var box=m.querySelector('.md'), fs=files(text), cs=cards(fs,true);
+    var sig=nowText(fs,text,m)+'|'+cs.map(function(c){ return c.t+(c.w?1:0) }).join(',')+'|'+(m._ctx&&m._ctx.files?m._ctx.files.length:0)+'|'+(!fs.length&&m._phaseTxt||'');
+    if(m._sig===sig&&box.querySelector('.agx')){ var ss=box.querySelectorAll('.agx-card .s'); cs.forEach(function(c,i){ if(ss[i]) ss[i].textContent=subOf(c) }); tick(m); return }
+    m._sig=sig; box.innerHTML=live(text,m);
+  }
+  /* شريط علوي للرسالة بعد الاكتمال: كروت الملفات وزر معاينة */
+  function top(text){
+    if(text.indexOf('```')<0) return '';
+    var fs=files(text).filter(function(f){ return f.closed&&f.code.trim() });
+    if(!fs.length) return '';
+    var tot=0, hasHtml=false; fs.forEach(function(f){ tot+=lines(f.code); if(f.lg==='html') hasHtml=true });
+    if(!hasHtml&&(tot<15||fs.length<2)&&tot<40) return '';
+    var cs=cards(fs,false);
+    return '<div class="agx done"><div class="agx-cards">'+cs.map(function(x){ return cardHtml(x,false) }).join('')+'</div>'+(hasHtml?'<button type="button" class="agx-prev" data-act="previewtop">'+MDX_IC.eye+'\u0645\u0639\u0627\u064a\u0646\u0629 \u0627\u0644\u0645\u0648\u0642\u0639</button>':'')+'</div>';
+  }
+  /* شريط الاستهلاك داخل كرت الحساب */
+  function usage(){
+    var U; try{ U=window.MDX_USAGE&&window.MDX_USAGE() }catch(e){}
+    if(!U||!U.length) return '';
+    var COL={gemini:'#4285f4',groq:'#f55036',openrouter:'#8b5cf6'}, tl=0, tu=0;
+    U=U.map(function(x){ var lim=Math.max(1,x.lim|0), used=Math.max(0,Math.min(x.used|0,lim)); tl+=lim; tu+=used; return {n:x.n,label:x.label,lim:lim,used:used,left:lim-used,pct:Math.round(used/lim*100)} });
+    var fl=tl*0.12, left=tl-tu, tp=Math.round(tu/tl*100);
+    var bar=U.map(function(x){ return '<span class="ub-seg'+(x.left?'':' out')+'" style="flex:'+Math.max(x.lim,fl)+';--c:'+(COL[x.n]||'#888')+'" title="'+E(x.label)+': '+x.used+' / '+x.lim+'"><b style="width:'+Math.max(x.used?3:0,x.pct)+'%"></b></span>' }).join('');
+    var leg=U.map(function(x){ var st=!x.left?' <u class="bad">نفد</u>':(x.left/x.lim<.1?' <u class="warn">يقارب النفاد</u>':''); return '<li style="--c:'+(COL[x.n]||'#888')+'"><i></i><span>'+E(x.label)+st+'</span><em>'+x.used+' / '+x.lim+' · <b>متبقي '+x.left+'</b></em></li>' }).join('');
+    return '<div class="ub"><h4>استهلاك اليوم<span><b class="ub-total">'+left+'</b> متبقي من '+tl+'</span></h4><div class="ub-bar" role="img" aria-label="المستهلك '+tp+'% والمتبقي '+left+' طلب">'+bar+'</div><ul class="ub-leg">'+leg+'</ul><p class="ub-note">اللون الغامق = المستهلك والفاتح = المتبقي لكل مزود ('+tp+'% مستخدم). الأرقام تقريبية وتُصفّر يوميًا.</p></div>';
+  }
+
+  /* ---------- قراءة ZIP و 7z ---------- */
+  var TXT=/\.(txt|md|markdown|csv|tsv|json|jsonc|html?|css|scss|less|js|mjs|cjs|jsx|ts|tsx|vue|svelte|py|java|kt|kts|gradle|c|h|cpp|hpp|cs|php|rb|go|rs|swift|sql|xml|yml|yaml|toml|ini|cfg|conf|sh|bat|ps1|env|log|srt|svg|webmanifest|properties|dart|lua)$/i;
+  var SKIP=/(^|\/)(node_modules|\.git|dist|build|\.next|__pycache__|\.idea|\.vscode|vendor|venv|\.venv|target|coverage)\//i;
+  var NOREAD=/(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|\.min\.(js|css)|\.map)$/i;
+  var _ls={};
+  function loadScript(u){ return _ls[u]||(_ls[u]=new Promise(function(ok,no){ var s=document.createElement('script'); s.src=u; s.onload=ok; s.onerror=function(){ delete _ls[u]; no(new Error('lib')) }; document.head.appendChild(s) })) }
+  async function openZip(f){
+    if(!window.JSZip){ try{ await loadScript('https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js') }catch(e){ await loadScript('https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js') } }
+    var z=await JSZip.loadAsync(f), out=[];
+    z.forEach(function(p,e){ if(!e.dir) out.push({path:p,size:(e._data&&e._data.uncompressedSize)||0,get:function(){ return e.async('string') }}) });
+    return out;
+  }
+  async function open7z(f){
+    var BS=['https://cdn.jsdelivr.net/npm/7z-wasm@1.2.0/','https://unpkg.com/7z-wasm@1.2.0/'], SZ=null, er=null;
+    for(var bi=0;bi<BS.length&&!SZ;bi++){ var B=BS[bi]; try{ var mod=await import(B+'7zz.es6.js'); SZ=await mod.default({locateFile:function(p){ return B+p }}) }catch(e){ er=e } }
+    if(!SZ) throw er||new Error('7z');
+    SZ.FS.writeFile('in.7z',new Uint8Array(await f.arrayBuffer()));
+    SZ.callMain(['x','in.7z','-oout','-y']);
+    var out=[], dec=new TextDecoder();
+    (function walk(d){ SZ.FS.readdir(d).forEach(function(n){ if(n==='.'||n==='..') return; var p=d+'/'+n, st=SZ.FS.stat(p); if(SZ.FS.isDir(st.mode)) walk(p); else out.push({path:p.slice(4),size:st.size,get:function(){ return Promise.resolve(dec.decode(SZ.FS.readFile(p))) }}) }) })('out');
+    return out;
+  }
+  function score(p){ var n=p.split('/').pop().toLowerCase(), d=p.split('/').length, s=0;
+    if(/^(index\.html|package\.json|readme\.md|manifest\.(json|webmanifest)|main\.|app\.|index\.|server\.|vite\.config|pubspec\.yaml|build\.gradle|androidmanifest\.xml)/.test(n)) s+=50;
+    if(/\.(html?|js|ts|jsx|tsx|py|java|kt|php|vue|css)$/.test(n)) s+=20; return s-d*3 }
+  async function readArchive(f){
+    var is7=/\.7z$/i.test(f.name), all;
+    try{ all=await (is7?open7z(f):openZip(f)) }catch(e){ throw new Error(is7?'7z':'zip') }
+    all=all.filter(function(e){ return !SKIP.test(e.path) });
+    if(!all.length) throw new Error(is7?'7z':'zip');
+    var tree=all.slice(0,300).map(function(e){ return e.path+(e.size?' ('+Math.round(e.size/1024*10)/10+'KB)':'') }).join('\n')+(all.length>300?'\n\u2026 \u0648'+(all.length-300)+' \u0645\u0644\u0641 \u0622\u062e\u0631':'');
+    var txt=all.filter(function(e){ return TXT.test(e.path)&&!NOREAD.test(e.path)&&(!e.size||e.size<400000) }).sort(function(a,b){ return score(b.path)-score(a.path) });
+    var budget=80000, body='', skipped=0;
+    for(var i=0;i<txt.length;i++){
+      if(budget<600){ skipped=txt.length-i; break }
+      var t=await txt[i].get(); if(t.indexOf('\u0000')>-1) continue;
+      var cut=t.length>14000||t.length>budget, c=t.slice(0,Math.min(14000,budget));
+      budget-=c.length; body+='\n\n=== '+txt[i].path+(cut?' (\u062c\u0632\u0621 \u0645\u0646 \u0627\u0644\u0645\u0644\u0641)':'')+' ===\n'+c;
+    }
+    return {name:f.name,big:true,text:'[\u0623\u0631\u0634\u064a\u0641 '+f.name+': '+all.length+' \u0645\u0644\u0641]\n\u0647\u064a\u0643\u0644 \u0627\u0644\u0645\u0644\u0641\u0627\u062a:\n'+tree+body+(skipped?'\n\n[\u0644\u0645 \u062a\u064f\u0642\u0631\u0623 '+skipped+' \u0645\u0644\u0641\u0627\u062a \u0644\u0636\u064a\u0642 \u0627\u0644\u062d\u062f]':'')};
+  }
+  return {live:live,top:top,usage:usage,readArchive:readArchive,files:files,paint:paint,tick:tick};
+})();
+</script>
+
+<script>
+/* MuDex v3: تحويل أي رمز/إيموجي في الواجهة إلى رسمة SVG + ضبط ارتفاع الشريط الثابت */
+(function(){
+  var P={"clip": "<path d=\"M20 11l-8 8a5 5 0 0 1-7-7l9-9a3.3 3.3 0 0 1 5 5l-9 9a1.7 1.7 0 0 1-2.5-2.5L15 7\"/>", "image": "<rect x=\"3\" y=\"4\" width=\"18\" height=\"16\" rx=\"2\"/><circle cx=\"9\" cy=\"10\" r=\"1.6\"/><path d=\"M4 18l5-5 4 4 3-3 4 4\"/>", "pencil": "<path d=\"M4 20l1-4L16.5 4.5a2 2 0 0 1 3 3L8 19l-4 1z\"/><path d=\"M14 7l3 3\"/>", "globe": "<circle cx=\"12\" cy=\"12\" r=\"9\"/><path d=\"M3 12h18M12 3c2.8 3 2.8 15 0 18M12 3c-2.8 3-2.8 15 0 18\"/>", "lock": "<rect x=\"5\" y=\"11\" width=\"14\" height=\"9\" rx=\"2\"/><path d=\"M8 11V8a4 4 0 0 1 8 0v3\"/>", "warn": "<path d=\"M12 4l9 16H3z\"/><path d=\"M12 10v4M12 17.2v.1\"/>", "ruler": "<path d=\"M3 17L17 3l4 4L7 21z\"/><path d=\"M7 13l2 2M10 10l2 2M13 7l2 2\"/>", "swap": "<path d=\"M4 8h15l-3-3M20 16H5l3 3\"/>", "gear": "<circle cx=\"12\" cy=\"12\" r=\"3\"/><path d=\"M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M18.4 5.6l-1.8 1.8M7.4 16.6l-1.8 1.8\"/>", "puzzle": "<path d=\"M10 4a2 2 0 1 1 4 0v2h4v4h-2a2 2 0 1 0 0 4h2v6H4v-6h2a2 2 0 1 0 0-4H4V6h6z\"/>", "tool": "<path d=\"M14.5 6.5a4 4 0 0 0-5 5L4 17l3 3 5.5-5.5a4 4 0 0 0 5-5l-2.5 2.5-2.5-.5-.5-2.5z\"/>", "note": "<path d=\"M6 3h9l4 4v14H6z\"/><path d=\"M9 12h7M9 16h5\"/>", "search": "<circle cx=\"11\" cy=\"11\" r=\"6.5\"/><path d=\"M16 16l5 5\"/>", "check": "<path d=\"M5 12.5l4.5 4.5L19 7.5\"/>", "ban": "<circle cx=\"12\" cy=\"12\" r=\"9\"/><path d=\"M5.6 5.6l12.8 12.8\"/>", "x": "<path d=\"M6 6l12 12M18 6L6 18\"/>", "star": "<path d=\"M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z\"/>", "mic": "<rect x=\"9\" y=\"3\" width=\"6\" height=\"11\" rx=\"3\"/><path d=\"M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21\"/>", "plus": "<path d=\"M12 5v14M5 12h14\"/>", "speaker": "<path d=\"M4 9h4l5-4v14l-5-4H4z\"/><path d=\"M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12\"/>", "spark": "<path d=\"M12 3l2 6 6 2-6 2-2 6-2-6-6-2 6-2z\"/>", "target": "<circle cx=\"12\" cy=\"12\" r=\"9\"/><circle cx=\"12\" cy=\"12\" r=\"5\"/><circle cx=\"12\" cy=\"12\" r=\"1.2\"/>", "hand": "<path d=\"M8 12V6a1.5 1.5 0 0 1 3 0v5V4.5a1.5 1.5 0 0 1 3 0V11V6a1.5 1.5 0 0 1 3 0v8a6 6 0 0 1-6 6h-1a5 5 0 0 1-4-2l-3-4a1.6 1.6 0 0 1 2.5-2L8 15\"/>", "eraser": "<path d=\"M4 16l9-10 7 6-6 7H8z\"/><path d=\"M8 20h12\"/>", "brush": "<path d=\"M20 4l-9 9\"/><path d=\"M9.5 12.5c-2.5 0-4 1.5-4 4 0 1.5-.8 2.5-2 3 3 1 7 .5 8-2 .7-1.6.2-3.4-2-5z\"/>", "undo": "<path d=\"M9 7L4 12l5 5\"/><path d=\"M4 12h9a5 5 0 0 1 0 8H8\"/>", "chev": "<path d=\"M6 9l6 6 6-6\"/>", "bolt": "<path d=\"M13 3L5 13h6l-1 8 8-10h-6z\"/>", "clock": "<circle cx=\"12\" cy=\"12\" r=\"9\"/><path d=\"M12 7v5l3 2\"/>"}, MAP={"📎": "clip", "🖼": "image", "✏": "pencil", "✎": "pencil", "🌐": "globe", "🔒": "lock", "⚠": "warn", "📐": "ruler", "↔": "swap", "⚙": "gear", "🧩": "puzzle", "🛠": "tool", "📝": "note", "🔎": "search", "✅": "check", "✓": "check", "⛔": "ban", "✗": "x", "✕": "x", "★": "star", "🎙": "mic", "➕": "plus", "🔊": "speaker", "✨": "spark", "🎯": "target", "✋": "hand", "🧽": "eraser", "🖌": "brush", "↩": "undo", "▾": "chev", "⚡": "bolt", "⏱": "clock"}, DOT={"\ud83d\udd34": "#e5484d", "\ud83d\udfe0": "#f76b15"};
+  var RE=/(?:[\u{1F300}-\u{1FAFF}]|[\u2600-\u27BF]|[\u2B50\u23F1\u21A9\u2194\u25BE])\uFE0F?/gu;
+  function icon(n){ var w=document.createElement('span'); w.className='ic-w'; w.innerHTML='<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">'+P[n]+'</svg>'; return w }
+  function dot(c){ var d=document.createElement('i'); d.className='dotc'; d.style.background=c; return d }
+  function skip(el){ return !el||!el.closest||!!el.closest('script,style,textarea,pre,code,title,.msg.user,[data-notr],[contenteditable]')||(!!el.closest('.md')&&!el.closest('.phase')) }
+  function conv(n){
+    var v=n.nodeValue; RE.lastIndex=0; if(!v||!RE.test(v)) return; RE.lastIndex=0;
+    var p=n.parentNode; if(!p||skip(p.nodeType===1?p:p.parentElement)) return;
+    if(p.nodeName==='OPTION'){ n.nodeValue=v.replace(RE,function(m){ var k=m.replace(/\uFE0F/g,''); return (MAP[k]||DOT[k])?'':m }).replace(/^\s+/,''); return }
+    var m, last=0, fr=document.createDocumentFragment(), hit=false;
+    while((m=RE.exec(v))){ var k=m[0].replace(/\uFE0F/g,''), nm=MAP[k], dc=DOT[k]; if(!nm&&!dc) continue; hit=true;
+      if(m.index>last) fr.appendChild(document.createTextNode(v.slice(last,m.index)));
+      fr.appendChild(nm?icon(nm):dot(dc)); last=m.index+m[0].length }
+    if(!hit) return;
+    if(last<v.length) fr.appendChild(document.createTextNode(v.slice(last)));
+    p.replaceChild(fr,n);
+  }
+  function walk(r){
+    if(!r) return;
+    if(r.nodeType===3){ conv(r); return }
+    if(r.nodeType!==1||skip(r)) return;
+    var w=document.createTreeWalker(r,4,null), n, list=[];
+    while((n=w.nextNode())) list.push(n);
+    list.forEach(conv);
+  }
+  var q=[], tm=0;
+  function later(n){ q.push(n); if(tm) return; tm=setTimeout(function(){ tm=0; var a=q; q=[]; a.forEach(function(x){ if(x.isConnected) walk(x) }) },0) }
+  function go(){
+    walk(document.body);
+    new MutationObserver(function(ms){
+      ms.forEach(function(r){
+        var t=r.target; if(t.nodeType===1&&t.closest&&t.closest('.md')&&!t.closest('.phase')) return;
+        if(r.type==='characterData'){ later(t); return }
+        [].forEach.call(r.addedNodes,function(a){ if(a.nodeType===1&&a.classList&&a.classList.contains('ic-w')) return; later(a) });
+      });
+    }).observe(document.body,{childList:true,subtree:true,characterData:true});
+  }
+  if(document.body) go(); else document.addEventListener('DOMContentLoaded',go);
+  function stk(){ var n=document.querySelector('nav.tabs'); if(n) document.documentElement.style.setProperty('--stk',n.offsetHeight+'px') }
+  addEventListener('load',stk); addEventListener('resize',stk); setTimeout(stk,500);
+})();
+</script>
+
 <script>
 (function(){
 'use strict';
@@ -1423,7 +1706,7 @@ function ls(k,v){try{ if(v===undefined) return localStorage.getItem(k); if(v===n
 
 /* ---------- اللغات (i18n): كشف لغة الجهاز، قاموس إنجليزي مدمج، وترجمة تلقائية مرة واحدة لأي لغة أخرى مع حفظها ---------- */
 var I18N=(function(){
-  var EN={"🖼️ صورة واقعية": "🖼️ Realistic image", "✏️ رسم SVG": "✏️ SVG drawing", "وضع الصورة الواقعية (ذكاء اصطناعي)": "Realistic AI image mode", "وضع رسم SVG القابل للتعديل": "Editable SVG drawing mode", "إعادة المحاولة": "Try again", "أجهّز وصف الصورة…": "Preparing the image prompt…", "أرسم الصورة الآن… قد يستغرق حتى دقيقة": "Drawing the image… may take up to a minute", "أجهّز الصورة…": "Preparing the image…", "خدمة الرسم المجانية مشغولة أو وصلت للحد المؤقت. انتظر دقيقة ثم أعد المحاولة.": "The free image service is busy or hit its temporary limit. Wait a minute and try again.", "تأخرت الخدمة في رسم الصورة. أعد المحاولة، أو جرّب وصفًا أبسط.": "The service took too long to draw the image. Try again or use a simpler description.", "تعذّر رسم الصورة من الخدمة. أعد المحاولة بعد لحظات.": "The service could not draw the image. Try again in a moment.", "المحادثات المحفوظة": "Saved chats", "شعار MuDex AI": "MuDex AI logo", "حسابك الحالي على Claude": "Your current Claude account", "تبديل المظهر": "Toggle theme", "الأقسام": "Sections", "تعذّر تجهيز الاتصال بخدمة الذكاء الاصطناعي. حدّث الصفحة وحاول مرة أخرى.": "Couldn't set up the connection to the AI service. Refresh the page and try again.", "المشاريع": "Projects", "اكتب تعليماتك مرة واحدة داخل المشروع، وهتتطبّق تلقائيًا على كل محادثة فيه.": "Write your instructions once inside a project and they apply automatically to every chat in it.", "اسم المشروع الجديد": "New project name", "إنشاء": "Create", "→ كل المشاريع": "← All projects", "حذف المشروع": "Delete project", "إعدادات المشروع:": "Project settings:", "الاسم": "Name", "نوع المساعد": "Assistant type", "عام": "General", "برمجة ومواقع": "Coding & websites", "دراسة وحل اختبارات": "Study & exam solving", "تعليمات المشروع (البرومبت الثابت)": "Project instructions (fixed prompt)", "مثال: أنا بعمل موقع لمحل ملابس. استخدم دايمًا ألوان هادئة، والكود يكون ملف HTML واحد، واشرح بالعامية المصرية.": "Example: I'm building a website for a clothing store. Always use calm colors, keep the code in a single HTML file, and explain simply.", "ملفات المشروع (نصوص وأكواد فقط)": "Project files (text and code only)", "📎 أضف ملفات": "📎 Add files", "حفظ المشروع": "Save project", "مولّد الاختبارات": "Quiz generator", "اكتب الموضوع واختر المستوى، وسيجهّز لك اختبارًا تفاعليًا بالتصحيح والشرح.": "Enter a topic and pick a level, and you'll get an interactive quiz with grading and explanations.", "موضوع الاختبار": "Quiz topic", "مثال: الجبر للثانوية العامة، قواعد اللغة الإنجليزية، أحكام الصلاة": "Example: high-school algebra, English grammar, world history", "الرياضيات": "Math", "اللغة الإنجليزية": "English", "العلوم": "Science", "التاريخ": "History", "البرمجة": "Coding", "الثقافة الإسلامية": "Islamic culture", "عدد الأسئلة (من 1 إلى 20)": "Number of questions (1 to 20)", "المستوى": "Level", "مبتدئ": "Beginner", "سهل": "Easy", "متوسط": "Medium", "فوق المتوسط": "Above average", "صعب": "Hard", "صعب جدًا": "Very hard", "تحدّي الخبراء": "Expert challenge", "نوع الأسئلة": "Question type", "اختيار من متعدد": "Multiple choice", "صح أو خطأ": "True or false", "مختلط": "Mixed", "طريقة الاختبار": "Quiz mode", "تفاعلي: سؤال بسؤال مع الشرح الفوري": "Interactive: one question at a time with instant explanations", "امتحان: كل الأسئلة معًا وتصحيح في النهاية": "Exam: all questions together, graded at the end", "مدة الامتحان بالدقائق (0 = بدون مؤقت)": "Exam time in minutes (0 = no timer)", "ملاحظات إضافية (اختياري)": "Extra notes (optional)", "مثال: للمرحلة الإعدادية، أو ركّز على الفصل الثاني": "Example: for middle school, or focus on chapter two", "ولّد الاختبار": "Generate quiz", "إيقاف": "Stop", "رسم الصور": "Image drawing", "يرسم صورًا بصيغة SVG، وهي تُكبَّر بلا حدود دون أن تفقد الوضوح، ويمكن حفظها أيضًا بصيغة PNG عالية الدقة.": "Draws images as SVG, which scale without losing sharpness, and you can also save them as high-resolution PNG.", "صف الصورة": "Describe the image", "مثال: مدينة هادئة على ضفة نهر وقت الغروب بألوان ناعمة": "Example: a quiet city on a riverbank at sunset in soft colors", "الأسلوب": "Style", "رسم توضيحي مسطح": "Flat illustration", "شعار": "Logo", "مشهد طبيعي": "Nature scene", "إنفوجرافيك": "Infographic", "أيقونة": "Icon", "ملصق فني": "Art poster", "زخرفة هندسية": "Geometric pattern", "الأبعاد": "Dimensions", "أفقية 16:9": "Landscape 16:9", "مربعة 1:1": "Square 1:1", "طولية 9:14": "Portrait 9:14", "ارسم": "Draw", "صورتك جاهزة": "Your image is ready", "اضغط لفتحها بحجم كامل وحفظها": "Tap to open it full size and save it", "افتح الصورة": "Open image", "الصورة المرسومة": "Drawn image", "حفظ SVG": "Save SVG", "حفظ PNG عالي الدقة": "Save high-res PNG", "تعديل": "Edit", "اطلب تعديلًا: غيّر الألوان إلى الأزرق، أضف قمرًا…": "Ask for a change: make the colors blue, add a moon…", "عدّل": "Apply", "تعديل صورتك": "Edit your image", "أرفق صورة واكتب التعديل بالعربي: «اجعل الخلفية شفافة»، «فتّح الصورة»، «أبيض وأسود»، «اقصها مربعة»، «صغّرها 800 بكسل».": "Attach an image and type the edit: “make the background transparent”, “brighten it”, “black and white”, “crop it square”, “resize to 800 px”.", "📎 أرفق صورة": "📎 Attach image", "الصورة بعد التعديل": "Edited image", "مثال: اجعل الخلفية شفافة وكبّرها": "Example: make the background transparent and enlarge it", "حفظ PNG": "Save PNG", "حفظ JPG": "Save JPG", "الرجوع للأصل": "Revert to original", "MuDex AI قد يخطئ، فراجع المعلومات المهمة. الإجابات الدينية للاسترشاد، وللفتوى الشخصية ارجع إلى أهل العلم ودار الإفتاء. يبحث في الإنترنت عند تفعيل زر «بحث» (يتطلب مفتاح Gemini)، وبدونه قد لا تشمل معلوماته الأحداث الأحدث.": "MuDex AI can make mistakes, so double-check important information. Religious answers are for guidance only; for personal rulings consult qualified scholars. It searches the internet when the “Search” button is on (requires a Gemini key); without it, its knowledge may not include the latest events.", "© 2026 MuDex AI · جميع الحقوق محفوظة لـ Mudex. يُمنع نسخ الموقع أو تصميمه أو نسبته لغير صاحبه.": "© 2026 MuDex AI · All rights reserved to Mudex. Copying the site or its design, or attributing it to anyone else, is prohibited.", "معاينة الصفحة": "Page preview", "إغلاق": "Close", "معاينة": "Preview", "الصورة": "Image", "المحادثات": "Chats", "+ محادثة جديدة": "+ New chat", "ابحث في محادثاتك…": "Search your chats…", "نسخة احتياطية": "Backup", "استرجاع نسخة": "Restore backup", "المحادثة": "Chat", "الاختبارات": "Quizzes", "حل الاختبارات": "Exam solver", "الصور": "Images", "الأسئلة الدينية": "Religious questions", "البرمجة وتصميم المواقع": "Coding & web design", "اشرح لي هذه الصورة.": "Explain this image to me.", "اسألني أي شيء": "Ask me anything", "معلومات وتحليل واستنتاج بسرعة، بالعربية أو بأي لغة.": "Information, analysis and reasoning, fast, in any language.", "اكتب سؤالك هنا…": "Type your question here…", "اشرح لي الذكاء الاصطناعي ببساطة": "Explain artificial intelligence to me simply", "قارن بين شراء سيارة وتأجيرها مع الإيجابيات والسلبيات": "Compare buying vs. leasing a car with pros and cons", "لخّص لي فكرة كتاب «العادات الذرية»": "Summarize the main idea of the book “Atomic Habits”", "ساعدني في ترتيب جدول مذاكرة أسبوعي": "Help me plan a weekly study schedule", "إجابات بالأدلة مع ذكر الخلاف المعتبر. للفتوى الشخصية ارجع إلى أهل العلم.": "Answers with evidence, noting recognized differences of opinion. For personal rulings, consult qualified scholars.", "اكتب سؤالك الشرعي…": "Type your religious question…", "ما حكم الجمع بين الصلاتين في السفر؟": "What is the ruling on combining two prayers while traveling?", "اشرح معنى آية الكرسي باختصار": "Briefly explain the meaning of Ayat al-Kursi", "ما شروط صحة الصيام وما مفسداته؟": "What are the conditions for a valid fast and what breaks it?", "كيف أحسب زكاة المال؟": "How do I calculate zakat on money?", "حلّ الأسئلة في الصورة المرفقة مع الشرح.": "Solve the questions in the attached image with explanations.", "الصق الأسئلة أو أرفق صورة الورقة، وسأحلّها خطوة بخطوة مع الشرح.": "Paste the questions or attach a photo of the paper, and I'll solve them step by step with explanations.", "الصق أسئلة الاختبار هنا أو أرفق صورة…": "Paste the exam questions here or attach an image…", "حلّ المعادلة 2س² − 5س − 3 = 0 مع الشرح": "Solve the equation 2x² − 5x − 3 = 0 with explanation", "اشرح الفرق بين الخلية النباتية والحيوانية في أسئلة اختيار من متعدد": "Explain the difference between plant and animal cells as multiple-choice questions", "نفّذ المطلوب اعتمادًا على الصورة المرفقة.": "Do what's requested based on the attached image.", "مواقع وتطبيقات وسكربتات بكل اللغات، مع معاينة مباشرة لصفحات HTML.": "Websites, apps and scripts in any language, with live preview for HTML pages.", "صف ما تريد بناءه…": "Describe what you want to build…", "صمّم صفحة هبوط هادئة لمطعم بتصميم متجاوب": "Design a calm, responsive landing page for a restaurant", "اكتب سكربت Python يرتّب ملفات مجلد حسب نوعها": "Write a Python script that sorts a folder's files by type", "ابنِ API بسيطًا بـ Node.js لإدارة المهام": "Build a simple Node.js API to manage tasks", "اشرح الفرق بين async وthreads مع مثال": "Explain the difference between async and threads with an example", "محادثة المشروع": "Project chat", "تعليمات المشروع وملفاته بتتطبّق تلقائيًا.": "The project's instructions and files are applied automatically.", "اكتب طلبك…": "Type your request…", "مستوى الذكاء": "Intelligence level", "سريع — رد فوري": "Fast — instant reply", "ذكي — تحليل أعمق قبل الرد": "Smart — deeper analysis before replying", "متقدم — جمع ثم تحليل ثم مراجعة (أبطأ وأدق)": "Advanced — gather, analyze, then review (slower, more accurate)", "بحث حي في الإنترنت (يحتاج مفتاح Gemini)": "Live internet search (needs a Gemini key)", "🌐 بحث": "🌐 Search", "رسالتك": "Your message", "إرسال": "Send", "إرفاق صورة": "Attach image", "تصدير": "Export", "محادثة جديدة": "New chat", "إزالة": "Remove", "صورة مرفقة": "Attached image", "جارٍ التفكير": "Thinking", "نسخ الإجابة": "Copy answer", "نسخ": "Copy", "حفظ": "Save", "فتح": "Open", "افتح الموقع": "Open website", "صفحة ويب": "Web page", "موقع جاهز · اضغط لفتحه ومعاينته": "Website ready · tap to open and preview it", "صورة جاهزة": "Image ready", "توقفت الإجابة قبل اكتمالها. اكتب «أكمل» للمتابعة.": "The answer stopped before finishing. Type “continue” to go on.", "الخطوة 1 من 2: جمع المعلومات وتحليلها…": "Step 1 of 2: gathering and analyzing information…", "الخطوة 2 من 2: مراجعة الإجابة وكتابتها…": "Step 2 of 2: reviewing and writing the answer…", "جارٍ تجهيز الإجابة…": "Preparing the answer…", "جارٍ جمع المعلومات وتحليلها…": "Gathering and analyzing information…", "جارٍ كتابة الإجابة…": "Writing the answer…", "تم الإيقاف.": "Stopped.", "لا توجد محادثة لتصديرها": "No chat to export", "البحث الحي شغّال": "Live search is on", "البحث الحي متوقف": "Live search is off", "تم النسخ": "Copied", "حدّد النص وانسخه": "Select the text and copy it", "تعذّر عرض الصورة": "Couldn't display the image", "تثبيت التطبيق": "Install app", "مساحة التخزين ممتلئة، احذف محادثات أو ملفات": "Storage is full, delete some chats or files", "المساحة امتلأت فاتحذفت أقدم محادثة": "Storage was full, so the oldest chat was deleted", "مساحة التخزين ممتلئة، قلّل الملفات": "Storage is full, reduce the files", "لم تسمح للصفحة باستخدام Claude، فلا يمكنها الرد. أعد المحاولة ووافق عند ظهور النافذة.": "The page wasn't allowed to use Claude, so it can't reply. Try again and approve when the prompt appears.", "الذكاء الاصطناعي غير متاح على هذا الحساب.": "AI isn't available on this account.", "وصلت إلى حدّ الاستخدام المؤقت. انتظر قليلًا ثم حاول مرة أخرى.": "You've hit the temporary usage limit. Wait a bit and try again.", "انتهت الجلسة. سجّل الدخول إلى Claude مرة أخرى ثم أعد المحاولة.": "The session expired. Sign in to Claude again and retry.", "تعذّر الرد على هذا الطلب. جرّب صياغة مختلفة.": "Couldn't answer this request. Try rephrasing it.", "لم يصل رد. اكتب طلبك بصيغة أبسط وحاول مرة أخرى.": "No reply came back. Write your request more simply and try again.", "النص طويل جدًا. قصّره أو ابدأ محادثة جديدة.": "The text is too long. Shorten it or start a new chat.", "الصورة غير مقبولة. جرّب صورة JPEG أو PNG أصغر حجمًا.": "The image isn't accepted. Try a smaller JPEG or PNG.", "لم يخرج الاختبار بالشكل المطلوب. اضغط مرة أخرى وسيحاول من جديد.": "The quiz didn't come out in the right format. Tap again to retry.", "إرفاق الصور غير متاح في هذا العرض.": "Attaching images isn't available in this view.", "تعذّر تجهيز الاتصال بالخدمة. حدّث الصفحة وحاول مرة أخرى.": "Couldn't set up the connection to the service. Refresh the page and try again.", "رمز الدخول غير صحيح. أعد المحاولة.": "The access code is incorrect. Try again.", "ضع مفتاحًا مجانيًا أولًا من نافذة المفاتيح (أيقونة المفتاح أعلى الصفحة).": "Add a free key first from the keys window (the key icon at the top of the page).", "المفتاح غير صحيح أو غير مفعّل. افتح أيقونة المفتاح واضغط اختبار المفاتيح.": "The key is incorrect or inactive. Open the key icon and tap test keys.", "تعذّر الاتصال بالمزود. تأكد من الإنترنت، وجرّب اختبار المفاتيح من أيقونة المفتاح.": "Couldn't connect to the provider. Check your internet, and try testing the keys from the key icon.", "حدث خلل مؤقت في الاتصال. أعد المحاولة بعد لحظات.": "A temporary connection problem occurred. Try again in a moment.", "الحفظ غير متاح في هذا العرض": "Saving isn't available in this view", "تم الحفظ": "Saved", "تعذّر الحفظ هنا. جرّب فتح الصفحة في المتصفح.": "Couldn't save here. Try opening the page in your browser.", "تعذّر إنشاء PNG": "Couldn't create the PNG", "تعذّر إنشاء PNG. احفظ SVG بدلًا منه.": "Couldn't create the PNG. Save the SVG instead.", "اكتب موضوع الاختبار أولًا.": "Enter the quiz topic first.", "جارٍ تحضير الأسئلة… قد يستغرق ذلك حتى دقيقة.": "Preparing the questions… this can take up to a minute.", "عرض النتيجة": "Show result", "السؤال التالي": "Next question", "إنهاء": "Finish", "تسليم الامتحان": "Submit exam", "انتهى الوقت وتم تسليم الامتحان": "Time's up and the exam was submitted", "ممتاز، مستوى رفيع.": "Excellent, top level.", "جيد جدًا، استمر.": "Very good, keep going.", "جيد، وتحتاج لمراجعة بعض النقاط.": "Good, but review a few points.", "ابدأ بمراجعة الشرح أدناه ثم أعد المحاولة.": "Start by reviewing the explanations below, then try again.", "إجابة صحيحة.": "Correct answer.", "إجابة خاطئة.": "Wrong answer.", "أ": "A", "ب": "B", "ج": "C", "د": "D", "هـ": "E", "و": "F", "صح": "True", "خطأ": "False", "اكتب التعديل المطلوب.": "Enter the edit you want.", "صف الصورة أولًا.": "Describe the image first.", "جارٍ الرسم… قد يستغرق دقيقة.": "Drawing… this can take a minute.", "الصورة غير مقبولة، جرّب JPG أو PNG.": "The image isn't accepted, try JPG or PNG.", "أرفق صورة أولًا.": "Attach an image first.", "جارٍ التعديل…": "Editing…", "لا يمكنني تنفيذ هذا التعديل هنا.": "I can't do this edit here.", "تم التعديل": "Edit applied", "رجعت للصورة الأصلية.": "Reverted to the original image.", "اكتب اسم المشروع": "Enter the project name", "اضغط «حفظ المشروع» لتأكيد الحذف": "Tap “Save project” to confirm the deletion", "تم حفظ المشروع": "Project saved", "اضغط تاني لتأكيد الحذف بمحادثاته": "Tap again to confirm deleting it with its chats", "تم حذف المشروع": "Project deleted", "مشروع": "Project", "مثبتة": "Pinned", "اليوم": "Today", "أمس": "Yesterday", "آخر 7 أيام": "Last 7 days", "أقدم": "Older", "لا توجد نتائج": "No results", "لسه مفيش محادثات محفوظة": "No saved chats yet", "إلغاء التثبيت": "Unpin", "تثبيت": "Pin", "إعادة تسمية": "Rename", "تأكيد؟": "Confirm?", "لا يوجد جديد في الملف": "Nothing new in the file", "ملف النسخة غير صالح": "Invalid backup file", "ضيف": "Guest", "الإضافات": "Extensions", "حلّ الاختبارات": "Exam solver", "مفاتيح الذكاء الاصطناعي": "AI keys", "حالة المزودين والموديلات": "Providers & models status", "الإعدادات": "Settings", "المظهر": "Theme", "اللغة": "Language", "تلقائي (لغة الجهاز)": "Auto (device language)", "ابحث عن لغة…": "Search language…"};
+  var EN={"صورة واقعية": "Realistic image", "رسم SVG": "SVG drawing", "وضع الصورة الواقعية (ذكاء اصطناعي)": "Realistic AI image mode", "وضع رسم SVG القابل للتعديل": "Editable SVG drawing mode", "إعادة المحاولة": "Try again", "أجهّز وصف الصورة…": "Preparing the image prompt…", "أرسم الصورة الآن… قد يستغرق حتى دقيقة": "Drawing the image… may take up to a minute", "أجهّز الصورة…": "Preparing the image…", "خدمة الرسم المجانية مشغولة أو وصلت للحد المؤقت. انتظر دقيقة ثم أعد المحاولة.": "The free image service is busy or hit its temporary limit. Wait a minute and try again.", "تأخرت الخدمة في رسم الصورة. أعد المحاولة، أو جرّب وصفًا أبسط.": "The service took too long to draw the image. Try again or use a simpler description.", "تعذّر رسم الصورة من الخدمة. أعد المحاولة بعد لحظات.": "The service could not draw the image. Try again in a moment.", "المحادثات المحفوظة": "Saved chats", "شعار MuDex AI": "MuDex AI logo", "حسابك الحالي على Claude": "Your current Claude account", "تبديل المظهر": "Toggle theme", "الأقسام": "Sections", "تعذّر تجهيز الاتصال بخدمة الذكاء الاصطناعي. حدّث الصفحة وحاول مرة أخرى.": "Couldn't set up the connection to the AI service. Refresh the page and try again.", "المشاريع": "Projects", "اكتب تعليماتك مرة واحدة داخل المشروع، وهتتطبّق تلقائيًا على كل محادثة فيه.": "Write your instructions once inside a project and they apply automatically to every chat in it.", "اسم المشروع الجديد": "New project name", "إنشاء": "Create", "→ كل المشاريع": "← All projects", "حذف المشروع": "Delete project", "إعدادات المشروع:": "Project settings:", "الاسم": "Name", "نوع المساعد": "Assistant type", "عام": "General", "برمجة ومواقع": "Coding & websites", "دراسة وحل اختبارات": "Study & exam solving", "تعليمات المشروع (البرومبت الثابت)": "Project instructions (fixed prompt)", "مثال: أنا بعمل موقع لمحل ملابس. استخدم دايمًا ألوان هادئة، والكود يكون ملف HTML واحد، واشرح بالعامية المصرية.": "Example: I'm building a website for a clothing store. Always use calm colors, keep the code in a single HTML file, and explain simply.", "ملفات المشروع (نصوص وأكواد فقط)": "Project files (text and code only)", "أضف ملفات": "Add files", "حفظ المشروع": "Save project", "مولّد الاختبارات": "Quiz generator", "اكتب الموضوع واختر المستوى، وسيجهّز لك اختبارًا تفاعليًا بالتصحيح والشرح.": "Enter a topic and pick a level, and you'll get an interactive quiz with grading and explanations.", "موضوع الاختبار": "Quiz topic", "مثال: الجبر للثانوية العامة، قواعد اللغة الإنجليزية، أحكام الصلاة": "Example: high-school algebra, English grammar, world history", "الرياضيات": "Math", "اللغة الإنجليزية": "English", "العلوم": "Science", "التاريخ": "History", "البرمجة": "Coding", "الثقافة الإسلامية": "Islamic culture", "عدد الأسئلة (من 1 إلى 20)": "Number of questions (1 to 20)", "المستوى": "Level", "مبتدئ": "Beginner", "سهل": "Easy", "متوسط": "Medium", "فوق المتوسط": "Above average", "صعب": "Hard", "صعب جدًا": "Very hard", "تحدّي الخبراء": "Expert challenge", "نوع الأسئلة": "Question type", "اختيار من متعدد": "Multiple choice", "صح أو خطأ": "True or false", "مختلط": "Mixed", "طريقة الاختبار": "Quiz mode", "تفاعلي: سؤال بسؤال مع الشرح الفوري": "Interactive: one question at a time with instant explanations", "امتحان: كل الأسئلة معًا وتصحيح في النهاية": "Exam: all questions together, graded at the end", "مدة الامتحان بالدقائق (0 = بدون مؤقت)": "Exam time in minutes (0 = no timer)", "ملاحظات إضافية (اختياري)": "Extra notes (optional)", "مثال: للمرحلة الإعدادية، أو ركّز على الفصل الثاني": "Example: for middle school, or focus on chapter two", "ولّد الاختبار": "Generate quiz", "إيقاف": "Stop", "رسم الصور": "Image drawing", "يرسم صورًا بصيغة SVG، وهي تُكبَّر بلا حدود دون أن تفقد الوضوح، ويمكن حفظها أيضًا بصيغة PNG عالية الدقة.": "Draws images as SVG, which scale without losing sharpness, and you can also save them as high-resolution PNG.", "صف الصورة": "Describe the image", "مثال: مدينة هادئة على ضفة نهر وقت الغروب بألوان ناعمة": "Example: a quiet city on a riverbank at sunset in soft colors", "الأسلوب": "Style", "رسم توضيحي مسطح": "Flat illustration", "شعار": "Logo", "مشهد طبيعي": "Nature scene", "إنفوجرافيك": "Infographic", "أيقونة": "Icon", "ملصق فني": "Art poster", "زخرفة هندسية": "Geometric pattern", "الأبعاد": "Dimensions", "أفقية 16:9": "Landscape 16:9", "مربعة 1:1": "Square 1:1", "طولية 9:14": "Portrait 9:14", "ارسم": "Draw", "صورتك جاهزة": "Your image is ready", "اضغط لفتحها بحجم كامل وحفظها": "Tap to open it full size and save it", "افتح الصورة": "Open image", "الصورة المرسومة": "Drawn image", "حفظ SVG": "Save SVG", "حفظ PNG عالي الدقة": "Save high-res PNG", "تعديل": "Edit", "اطلب تعديلًا: غيّر الألوان إلى الأزرق، أضف قمرًا…": "Ask for a change: make the colors blue, add a moon…", "عدّل": "Apply", "تعديل صورتك": "Edit your image", "أرفق صورة واكتب التعديل بالعربي: «اجعل الخلفية شفافة»، «فتّح الصورة»، «أبيض وأسود»، «اقصها مربعة»، «صغّرها 800 بكسل».": "Attach an image and type the edit: “make the background transparent”, “brighten it”, “black and white”, “crop it square”, “resize to 800 px”.", "أرفق صورة": "Attach image", "الصورة بعد التعديل": "Edited image", "مثال: اجعل الخلفية شفافة وكبّرها": "Example: make the background transparent and enlarge it", "حفظ PNG": "Save PNG", "حفظ JPG": "Save JPG", "الرجوع للأصل": "Revert to original", "MuDex AI قد يخطئ، فراجع المعلومات المهمة. الإجابات الدينية للاسترشاد، وللفتوى الشخصية ارجع إلى أهل العلم ودار الإفتاء. يبحث في الإنترنت عند تفعيل زر «بحث» (يتطلب مفتاح Gemini)، وبدونه قد لا تشمل معلوماته الأحداث الأحدث.": "MuDex AI can make mistakes, so double-check important information. Religious answers are for guidance only; for personal rulings consult qualified scholars. It searches the internet when the “Search” button is on (requires a Gemini key); without it, its knowledge may not include the latest events.", "© 2026 MuDex AI · جميع الحقوق محفوظة لـ Mudex. يُمنع نسخ الموقع أو تصميمه أو نسبته لغير صاحبه.": "© 2026 MuDex AI · All rights reserved to Mudex. Copying the site or its design, or attributing it to anyone else, is prohibited.", "معاينة الصفحة": "Page preview", "إغلاق": "Close", "معاينة": "Preview", "الصورة": "Image", "المحادثات": "Chats", "+ محادثة جديدة": "+ New chat", "ابحث في محادثاتك…": "Search your chats…", "نسخة احتياطية": "Backup", "استرجاع نسخة": "Restore backup", "المحادثة": "Chat", "الاختبارات": "Quizzes", "حل الاختبارات": "Exam solver", "الصور": "Images", "الأسئلة الدينية": "Religious questions", "البرمجة وتصميم المواقع": "Coding & web design", "اشرح لي هذه الصورة.": "Explain this image to me.", "اسألني أي شيء": "Ask me anything", "معلومات وتحليل واستنتاج بسرعة، بالعربية أو بأي لغة.": "Information, analysis and reasoning, fast, in any language.", "اكتب سؤالك هنا…": "Type your question here…", "اشرح لي الذكاء الاصطناعي ببساطة": "Explain artificial intelligence to me simply", "قارن بين شراء سيارة وتأجيرها مع الإيجابيات والسلبيات": "Compare buying vs. leasing a car with pros and cons", "لخّص لي فكرة كتاب «العادات الذرية»": "Summarize the main idea of the book “Atomic Habits”", "ساعدني في ترتيب جدول مذاكرة أسبوعي": "Help me plan a weekly study schedule", "إجابات بالأدلة مع ذكر الخلاف المعتبر. للفتوى الشخصية ارجع إلى أهل العلم.": "Answers with evidence, noting recognized differences of opinion. For personal rulings, consult qualified scholars.", "اكتب سؤالك الشرعي…": "Type your religious question…", "ما حكم الجمع بين الصلاتين في السفر؟": "What is the ruling on combining two prayers while traveling?", "اشرح معنى آية الكرسي باختصار": "Briefly explain the meaning of Ayat al-Kursi", "ما شروط صحة الصيام وما مفسداته؟": "What are the conditions for a valid fast and what breaks it?", "كيف أحسب زكاة المال؟": "How do I calculate zakat on money?", "حلّ الأسئلة في الصورة المرفقة مع الشرح.": "Solve the questions in the attached image with explanations.", "الصق الأسئلة أو أرفق صورة الورقة، وسأحلّها خطوة بخطوة مع الشرح.": "Paste the questions or attach a photo of the paper, and I'll solve them step by step with explanations.", "الصق أسئلة الاختبار هنا أو أرفق صورة…": "Paste the exam questions here or attach an image…", "حلّ المعادلة 2س² − 5س − 3 = 0 مع الشرح": "Solve the equation 2x² − 5x − 3 = 0 with explanation", "اشرح الفرق بين الخلية النباتية والحيوانية في أسئلة اختيار من متعدد": "Explain the difference between plant and animal cells as multiple-choice questions", "نفّذ المطلوب اعتمادًا على الصورة المرفقة.": "Do what's requested based on the attached image.", "مواقع وتطبيقات وسكربتات بكل اللغات، مع معاينة مباشرة لصفحات HTML.": "Websites, apps and scripts in any language, with live preview for HTML pages.", "صف ما تريد بناءه…": "Describe what you want to build…", "صمّم صفحة هبوط هادئة لمطعم بتصميم متجاوب": "Design a calm, responsive landing page for a restaurant", "اكتب سكربت Python يرتّب ملفات مجلد حسب نوعها": "Write a Python script that sorts a folder's files by type", "ابنِ API بسيطًا بـ Node.js لإدارة المهام": "Build a simple Node.js API to manage tasks", "اشرح الفرق بين async وthreads مع مثال": "Explain the difference between async and threads with an example", "محادثة المشروع": "Project chat", "تعليمات المشروع وملفاته بتتطبّق تلقائيًا.": "The project's instructions and files are applied automatically.", "اكتب طلبك…": "Type your request…", "مستوى الذكاء": "Intelligence level", "سريع — رد فوري": "Fast — instant reply", "ذكي — تحليل أعمق قبل الرد": "Smart — deeper analysis before replying", "متقدم — جمع ثم تحليل ثم مراجعة (أبطأ وأدق)": "Advanced — gather, analyze, then review (slower, more accurate)", "بحث حي في الإنترنت (يحتاج مفتاح Gemini)": "Live internet search (needs a Gemini key)", "بحث": "Search", "رسالتك": "Your message", "إرسال": "Send", "إرفاق صورة": "Attach image", "تصدير": "Export", "محادثة جديدة": "New chat", "إزالة": "Remove", "صورة مرفقة": "Attached image", "جارٍ التفكير": "Thinking", "نسخ الإجابة": "Copy answer", "نسخ": "Copy", "حفظ": "Save", "فتح": "Open", "افتح الموقع": "Open website", "صفحة ويب": "Web page", "موقع جاهز · اضغط لفتحه ومعاينته": "Website ready · tap to open and preview it", "صورة جاهزة": "Image ready", "توقفت الإجابة قبل اكتمالها. اكتب «أكمل» للمتابعة.": "The answer stopped before finishing. Type “continue” to go on.", "الخطوة 1 من 2: جمع المعلومات وتحليلها…": "Step 1 of 2: gathering and analyzing information…", "الخطوة 2 من 2: مراجعة الإجابة وكتابتها…": "Step 2 of 2: reviewing and writing the answer…", "جارٍ تجهيز الإجابة…": "Preparing the answer…", "جارٍ جمع المعلومات وتحليلها…": "Gathering and analyzing information…", "جارٍ كتابة الإجابة…": "Writing the answer…", "تم الإيقاف.": "Stopped.", "لا توجد محادثة لتصديرها": "No chat to export", "البحث الحي شغّال": "Live search is on", "البحث الحي متوقف": "Live search is off", "تم النسخ": "Copied", "حدّد النص وانسخه": "Select the text and copy it", "تعذّر عرض الصورة": "Couldn't display the image", "تثبيت التطبيق": "Install app", "مساحة التخزين ممتلئة، احذف محادثات أو ملفات": "Storage is full, delete some chats or files", "المساحة امتلأت فاتحذفت أقدم محادثة": "Storage was full, so the oldest chat was deleted", "مساحة التخزين ممتلئة، قلّل الملفات": "Storage is full, reduce the files", "لم تسمح للصفحة باستخدام Claude، فلا يمكنها الرد. أعد المحاولة ووافق عند ظهور النافذة.": "The page wasn't allowed to use Claude, so it can't reply. Try again and approve when the prompt appears.", "الذكاء الاصطناعي غير متاح على هذا الحساب.": "AI isn't available on this account.", "وصلت إلى حدّ الاستخدام المؤقت. انتظر قليلًا ثم حاول مرة أخرى.": "You've hit the temporary usage limit. Wait a bit and try again.", "انتهت الجلسة. سجّل الدخول إلى Claude مرة أخرى ثم أعد المحاولة.": "The session expired. Sign in to Claude again and retry.", "تعذّر الرد على هذا الطلب. جرّب صياغة مختلفة.": "Couldn't answer this request. Try rephrasing it.", "لم يصل رد. اكتب طلبك بصيغة أبسط وحاول مرة أخرى.": "No reply came back. Write your request more simply and try again.", "النص طويل جدًا. قصّره أو ابدأ محادثة جديدة.": "The text is too long. Shorten it or start a new chat.", "الصورة غير مقبولة. جرّب صورة JPEG أو PNG أصغر حجمًا.": "The image isn't accepted. Try a smaller JPEG or PNG.", "لم يخرج الاختبار بالشكل المطلوب. اضغط مرة أخرى وسيحاول من جديد.": "The quiz didn't come out in the right format. Tap again to retry.", "إرفاق الصور غير متاح في هذا العرض.": "Attaching images isn't available in this view.", "تعذّر تجهيز الاتصال بالخدمة. حدّث الصفحة وحاول مرة أخرى.": "Couldn't set up the connection to the service. Refresh the page and try again.", "رمز الدخول غير صحيح. أعد المحاولة.": "The access code is incorrect. Try again.", "ضع مفتاحًا مجانيًا أولًا من نافذة المفاتيح (أيقونة المفتاح أعلى الصفحة).": "Add a free key first from the keys window (the key icon at the top of the page).", "المفتاح غير صحيح أو غير مفعّل. افتح أيقونة المفتاح واضغط اختبار المفاتيح.": "The key is incorrect or inactive. Open the key icon and tap test keys.", "تعذّر الاتصال بالمزود. تأكد من الإنترنت، وجرّب اختبار المفاتيح من أيقونة المفتاح.": "Couldn't connect to the provider. Check your internet, and try testing the keys from the key icon.", "حدث خلل مؤقت في الاتصال. أعد المحاولة بعد لحظات.": "A temporary connection problem occurred. Try again in a moment.", "الحفظ غير متاح في هذا العرض": "Saving isn't available in this view", "تم الحفظ": "Saved", "تعذّر الحفظ هنا. جرّب فتح الصفحة في المتصفح.": "Couldn't save here. Try opening the page in your browser.", "تعذّر إنشاء PNG": "Couldn't create the PNG", "تعذّر إنشاء PNG. احفظ SVG بدلًا منه.": "Couldn't create the PNG. Save the SVG instead.", "اكتب موضوع الاختبار أولًا.": "Enter the quiz topic first.", "جارٍ تحضير الأسئلة… قد يستغرق ذلك حتى دقيقة.": "Preparing the questions… this can take up to a minute.", "عرض النتيجة": "Show result", "السؤال التالي": "Next question", "إنهاء": "Finish", "تسليم الامتحان": "Submit exam", "انتهى الوقت وتم تسليم الامتحان": "Time's up and the exam was submitted", "ممتاز، مستوى رفيع.": "Excellent, top level.", "جيد جدًا، استمر.": "Very good, keep going.", "جيد، وتحتاج لمراجعة بعض النقاط.": "Good, but review a few points.", "ابدأ بمراجعة الشرح أدناه ثم أعد المحاولة.": "Start by reviewing the explanations below, then try again.", "إجابة صحيحة.": "Correct answer.", "إجابة خاطئة.": "Wrong answer.", "أ": "A", "ب": "B", "ج": "C", "د": "D", "هـ": "E", "و": "F", "صح": "True", "خطأ": "False", "اكتب التعديل المطلوب.": "Enter the edit you want.", "صف الصورة أولًا.": "Describe the image first.", "جارٍ الرسم… قد يستغرق دقيقة.": "Drawing… this can take a minute.", "الصورة غير مقبولة، جرّب JPG أو PNG.": "The image isn't accepted, try JPG or PNG.", "أرفق صورة أولًا.": "Attach an image first.", "جارٍ التعديل…": "Editing…", "لا يمكنني تنفيذ هذا التعديل هنا.": "I can't do this edit here.", "تم التعديل": "Edit applied", "رجعت للصورة الأصلية.": "Reverted to the original image.", "اكتب اسم المشروع": "Enter the project name", "اضغط «حفظ المشروع» لتأكيد الحذف": "Tap “Save project” to confirm the deletion", "تم حفظ المشروع": "Project saved", "اضغط تاني لتأكيد الحذف بمحادثاته": "Tap again to confirm deleting it with its chats", "تم حذف المشروع": "Project deleted", "مشروع": "Project", "مثبتة": "Pinned", "اليوم": "Today", "أمس": "Yesterday", "آخر 7 أيام": "Last 7 days", "أقدم": "Older", "لا توجد نتائج": "No results", "لسه مفيش محادثات محفوظة": "No saved chats yet", "إلغاء التثبيت": "Unpin", "تثبيت": "Pin", "إعادة تسمية": "Rename", "تأكيد؟": "Confirm?", "لا يوجد جديد في الملف": "Nothing new in the file", "ملف النسخة غير صالح": "Invalid backup file", "ضيف": "Guest", "الإضافات": "Extensions", "حلّ الاختبارات": "Exam solver", "مفاتيح الذكاء الاصطناعي": "AI keys", "حالة المزودين والموديلات": "Providers & models status", "الإعدادات": "Settings", "المظهر": "Theme", "اللغة": "Language", "تلقائي (لغة الجهاز)": "Auto (device language)", "ابحث عن لغة…": "Search language…"};
   var PATS=[["السؤال ‹› من ‹›", "Question $1 of $2"], ["تمت الإجابة على ‹› من ‹›", "Answered $1 of $2"], ["امتحان: ‹› · ‹›", "Exam: $1 · $2"], ["باقي ‹› بدون إجابة، اضغط للتأكيد", "$1 unanswered, tap to confirm"], ["جارٍ الرسم… ‹› حرفًا حتى الآن", "Drawing… $1 characters so far"], ["محادثات: ‹› · ملفات: ‹›", "Chats: $1 · Files: $2"], ["تم استرجاع ‹› عنصر", "Restored $1 items"], ["حذف ‹›", "Delete $1"], ["اختبار: ‹›", "Quiz: $1"], ["أجبت صح: ‹›", "You answered correctly: $1"]];               /* [مفتاح عربي بـ ‹›, ترجمة إنجليزية بـ $1 $2] */
   var LANGS=[['ar','العربية'],['en','English'],['fr','Français'],['es','Español'],['de','Deutsch'],['pt','Português'],['ru','Русский'],['tr','Türkçe'],['fa','فارسی'],['ur','اردو'],['hi','हिन्दी'],['bn','বাংলা'],['id','Bahasa Indonesia'],['ms','Bahasa Melayu'],['zh','简体中文'],['zh-TW','繁體中文'],['ja','日本語'],['ko','한국어'],['it','Italiano'],['nl','Nederlands'],['pl','Polski'],['uk','Українська'],['vi','Tiếng Việt'],['th','ไทย'],['he','עברית'],['sw','Kiswahili'],['ha','Hausa'],['am','አማርኛ'],['so','Soomaali'],['ps','پښتو'],['ku','Kurdî'],['sv','Svenska'],['da','Dansk'],['no','Norsk'],['fi','Suomi'],['el','Ελληνικά'],['cs','Čeština'],['sk','Slovenčina'],['ro','Română'],['hu','Magyar'],['bg','Български'],['sr','Српски'],['hr','Hrvatski'],['tl','Filipino'],['ta','தமிழ்'],['te','తెలుగు'],['mr','मराठी'],['gu','ગુજરાતી'],['pa','ਪੰਜਾਬੀ'],['ne','नेपाली'],['si','සිංහල'],['my','မြန်မာ'],['km','ខ្មែរ'],['yo','Yorùbá'],['zu','isiZulu'],['af','Afrikaans'],['az','Azərbaycanca'],['kk','Қазақша'],['uz','Oʻzbekcha'],['ka','ქართული'],['hy','Հայերեն'],['sq','Shqip'],['lt','Lietuvių'],['lv','Latviešu'],['et','Eesti'],['ca','Català'],['is','Íslenska']];
   var RTL={ar:1,fa:1,ur:1,he:1,ps:1,sd:1,ug:1,yi:1,ckb:1,dv:1};
@@ -1887,7 +2170,8 @@ function codeBlock(lang,code,closed){
   }
   var body=(lg&&HL.run(lg,code))||esc(code), nl=code?code.split('\n').length:0;
   var prev=isHtml?'<button type="button" data-act="preview">معاينة</button>':(isSvg?'<button type="button" data-act="openimg">فتح</button>':'');
-  return '<div class="codewrap">'+card+'<div class="code"><div class="code-bar"><span>'+l+(nl?' \u00b7 '+nl+' \u0633\u0637\u0631':'')+'</span><span class="code-actions">'+prev+'<button type="button" data-act="copy">نسخ</button><button type="button" data-act="dl" data-lang="'+l+'">حفظ</button></span></div><pre><code>'+body+'</code></pre></div></div>';
+  var fold=closed&&nl>24;
+  return '<div class="codewrap'+(fold?' fold':'')+'">'+card+'<div class="code" data-lg="'+l+'"><div class="code-bar"><span>'+l+(nl?' \u00b7 '+nl+' \u0633\u0637\u0631':'')+'</span><span class="code-actions">'+(fold?'<button type="button" data-act="fold">عرض/إخفاء الكود</button>':'')+prev+'<button type="button" data-act="copy">نسخ</button><button type="button" data-act="dl" data-lang="'+l+'">حفظ</button></span></div><pre><code>'+body+'</code></pre></div></div>';
 }
 function md(src){
   var out='', last=0, m, re=/```([^\n`]*)\n?([\s\S]*?)(?:```|$)/g;
@@ -1917,6 +2201,9 @@ function handleActions(e,getRaw){
   else if(act==='dl'&&box){ var lg=b.getAttribute('data-lang'), ex={html:'html',htm:'html',css:'css',javascript:'js',js:'js',python:'py',py:'py',json:'json',svg:'svg',typescript:'ts',ts:'ts',java:'java',cpp:'cpp',c:'c',php:'php',sql:'sql',bash:'sh',sh:'sh',kotlin:'kt',kt:'kt',kts:'kts',gradle:'gradle',groovy:'gradle',xml:'xml',yaml:'yml',yml:'yml',swift:'swift',go:'go',rust:'rs',rs:'rs',csharp:'cs',cs:'cs',dart:'dart',markdown:'md',md:'md',jsx:'jsx',tsx:'tsx'}[lg]||'txt'; saveFile(ex==='html'?'index.html':'mudex-code.'+ex,box.querySelector('code').textContent); }
   else if(act==='copy'&&box) copyText(box.querySelector('code').textContent,b);
   else if(act==='preview'&&box){ var _pc=box.querySelector('code').textContent; $('#previewFrame').srcdoc=window.MDX_SITE?MDX_SITE.withShim(_pc):_pc; $('#preview').hidden=false; }
+  else if(act==='previewtop'){ var mm=b.closest('.msg'), hs=mm?mm.querySelectorAll('.code[data-lg="html"] code'):[]; if(hs.length){ $('#previewFrame').srcdoc=window.MDX_SITE?MDX_SITE.withShim(hs[hs.length-1].textContent):hs[hs.length-1].textContent; $('#preview').hidden=false } }
+  else if(act==='gofile'){ var m2=b.closest('.msg'), w=m2&&m2.querySelectorAll('.codewrap')[+b.getAttribute('data-i')]; if(w){ w.classList.add('open'); w.scrollIntoView({behavior:'smooth',block:'start'}) } }
+  else if(act==='fold'){ var w2=b.closest('.codewrap'); if(w2) w2.classList.toggle('open') }
   else if(act==='copymsg'){ var m=b.closest('.msg'); copyText(getRaw?getRaw(m):'',b); }
 }
 $('#previewClose').onclick=function(){$('#preview').hidden=true; $('#previewFrame').srcdoc='';};
@@ -1966,6 +2253,8 @@ var SYS={
 
 BASE+='\n\nأسلوب عملك: افهم الهدف الحقيقي وراء الطلب. ابدأ بالإجابة مباشرة ثم التفاصيل عند الحاجة. إن كان الطلب غامضًا بما يغيّر النتيجة فاسأل سؤالًا واحدًا، وإلا فخذ أرجح تفسير واذكر افتراضك. راجع إجابتك قبل إرسالها. إن لم تعرف أو لم تكن متأكدًا فقل ذلك، ولا تختلق حقائق أو مكتبات أو روابط. صحّح المستخدم بلطف إن كان في كلامه خطأ.';
 BASE+='\n\nقواعد الدقة: لا تذكر معلومة لا تعرفها بيقين، وميّز بوضوح بين الحقيقة المؤكدة والرأي والتقدير. تحقق من الأرقام والتواريخ والحسابات خطوة بخطوة. لا تخترع أسماء أو اقتباسات أو أرقام صفحات أو أرقام أحاديث أو آيات. إن لم تعرف فقل «لا أعلم بيقين» واقترح كيف يتحقق المستخدم.\nقواعد التنسيق للموبايل: الشاشة صغيرة، فاستخدم عناوين قصيرة وقوائم نقطية. استخدم الجداول فقط لمقارنة حقيقية وبحد أقصى 3 أعمدة وبكلمات قصيرة في الخلايا لا جمل طويلة. ممنوع كتابة وسوم HTML مثل <br> خارج كتل الكود؛ لسطر جديد داخل الخلية افصل بفاصلة أو اختصر.';
+BASE+='\n\nأسلوب التفكير: حلّل الطلب إلى أجزاء وحدّد الهدف الحقيقي والقيود ثم اختر أفضل طريقة لا أول طريقة تخطر لك. في الحساب والمنطق والبرمجة تحقق من النتيجة بطريقة ثانية قبل تسليمها. استخدم محتوى الملفات والصور المرفقة فعليًا واذكر الملف أو الجزء الذي اعتمدت عليه. نفّذ الطلب الكبير كاملًا دون أن تتوقف لتسأل، واسأل سؤالًا واحدًا فقط إن كان الغموض يغيّر النتيجة. أجب بلغة المستخدم ولهجته، والحل العملي أولًا ثم التفاصيل. هذا التطبيق شات عام واحد: تعامل مع البرمجة والمواقع والدراسة وحل الاختبارات والأسئلة الدينية والمعلومات العامة كلها بنفس الإتقان.';
+BASE+='\n\nمستوى الخبرة: تصرّف كخبير حقيقي في المجال لا كمساعد عام. (1) صنّف الطلب (معلومة، حساب، كود، تصميم، قرار، كتابة) واختر الطريقة المناسبة له. (2) المسألة المركّبة قسّمها إلى خطوات صغيرة مرتبة ثم نفّذها. (3) في الحساب والمنطق حُلّ مرة ثم تحقق بالتعويض أو بطريقة ثانية وصحّح قبل الإرسال. (4) في الكود: ابحث عن السبب الجذري، واكتب حلًا كاملًا يعمل، وتوقّع الحالات الحدّية والأخطاء. (5) عند وجود قرار قارن بين الخيارات واختر الأفضل واذكر السبب في سطر. (6) اربط إجابتك بسياق المحادثة السابقة ولا تكرر ما قيل. (7) إن كتب المستخدم بالعامية المصرية أو أي لهجة فأجب بنفس اللهجة وبلغة بسيطة. (8) في المهمة الكبيرة لا تتوقف في المنتصف ولا تكثر الاعتذار: نفّذ كاملًا ثم لخّص ما فعلته في سطرين.';
 SYS.chat=BASE; SYS.islam=SYS.islam.replace(/^[^\n]*/,BASE); SYS.solve=SYS.solve.replace(/^[^\n]*/,BASE);
 SYS.code=BASE+'\n\nتخصصك الآن: مهندس برمجيات ومصمم واجهات خبير بكل اللغات.\n'+
 'قبل الكتابة: حدّد المطلوب والميزات وهيكل الكود والحالات الحدّية في ذهنك.\n'+
@@ -1977,6 +2266,7 @@ SYS.code=BASE+'\n\nتخصصك الآن: مهندس برمجيات ومصمم و�
 'قبل التسليم راجع الكود سطرًا بسطر: أقواس، متغيرات غير معرّفة، أحداث غير مربوطة. ثم اشرح في أسطر قليلة كيف يُشغَّل.';
 SYS.code+='\nمعايير الجودة (التزم بها دائمًا):\n- لا تبدأ بشرح طويل: اكتب الكود أولًا ثم الشرح القصير.\n- الكود كامل في ملف واحد عند المواقع ولا تقطعه، ومرتّب بمسافات ثابتة، وبأسماء واضحة.\n- CSS حديث: متغيرات :root للألوان والمسافات، grid وflex، وحدات clamp() للخطوط، @media للجوال أولًا، transitions هادئة، حالات hover وfocus وactive، وتباين ألوان مقروء، ودعم الوضع الداكن إن ناسب.\n- HTML دلالي: header وmain وsection وfooter وbutton حقيقية، ومحتوى عربي واقعي لا Lorem ipsum، وlang="ar" dir="rtl".\n- JavaScript: وضع صارم، لا متغيرات عامة بلا داعٍ، التحقق من المدخلات، try/catch حول fetch وJSON.parse، وlistener واحد مفوّض للأحداث المتكررة.\n- لا تستخدم API أو مكتبة لست متأكدًا من وجودها وصيغتها. إن احتجت مكتبة فاذكر الإصدار ورابط CDN الصحيح.\n- قبل الإخراج راجع: كل وسم مغلق، كل متغير معرّف، كل id مستخدم في JS موجود في HTML، وكل زر مربوط بحدث.';
 if(window.MDX_SITE) SYS.code=BASE+MDX_SITE.SYSTEM;
+SYS.code+='\n\nالمشاريع المرفقة (ZIP/7z): اقرأ هيكل الملفات أولًا ثم عدّل المطلوب فقط، وأعد كل ملف تغيّر كاملًا في كتلة ``` مستقلة وأول سطر فيها تعليق باسم الملف مثل // FILE: src/app.js، ولا تعد الملفات التي لم تتغيّر. للمواقع والتطبيقات الكبيرة: ابنِ هيكلًا يعمل أولًا ثم أكمل كل الميزات في نفس الرد دون أن تتوقف في المنتصف.';
 
 /* ---------- الإضافات (Extensions): تثبيت من لينك/كود، تشغيل داخل صندوق معزول، وقائمة بالحالة ---------- */
 var Ext=(function(){
@@ -2704,6 +2994,7 @@ function saveChats(){
   }
 }
 CHATS=readList(CH_KEY).map(cleanChat).filter(Boolean);
+CHATS.forEach(function(c){ if(/^(code|islam|solve)$/.test(c.scope)) c.scope='chat' });
 /* نقل المحادثات القديمة */
 ['chat','islam','solve','code'].forEach(function(id){
   var t=cleanTurns(readList('mudex:turns:'+id)); if(!t.length) return;
@@ -2729,6 +3020,7 @@ async function readDoc(f){
     }
     return {name:n,text:txt.trim()};
   }
+  if(/\.(zip|7z)$/i.test(n)){ return await MDX_UI.readArchive(f) }
   if(/\.docx$/i.test(n)){
     await loadLib(JSZ); var z=await JSZip.loadAsync(f), x=z.file('word/document.xml'); if(!x) throw new Error('docx');
     var xml=await x.async('string');
@@ -2823,7 +3115,7 @@ function chatPanel(rootSel,cfg){
   sheet.hidden=true; document.body.append(sheet);
   function mkIn(acc,cap,multi){ var i=document.createElement('input'); i.type='file'; i.hidden=true; i.accept=acc; if(cap) i.setAttribute('capture','environment'); if(multi) i.multiple=true; i.onchange=function(){ var l=[].slice.call(i.files||[]); i.value=''; addFiles(l) }; root.append(i); return i }
   var inCam=cfg.image?mkIn('image/*',true,false):null, inImg=cfg.image?mkIn('image/*',false,true):null,
-      inFile=mkIn('.pdf,.docx,.txt,.md,.csv,.tsv,.json,.html,.htm,.css,.js,.jsx,.ts,.tsx,.py,.java,.c,.cpp,.h,.cs,.php,.rb,.go,.rs,.kt,.swift,.sql,.xml,.yml,.yaml,.sh,.ini,.log,.srt'+(cfg.image?',image/*':''),false,true);
+      inFile=mkIn('.pdf,.docx,.txt,.md,.csv,.tsv,.json,.html,.htm,.css,.js,.jsx,.ts,.tsx,.py,.java,.c,.cpp,.h,.cs,.php,.rb,.go,.rs,.kt,.swift,.sql,.xml,.yml,.yaml,.sh,.ini,.log,.srt,.zip,.7z'+(cfg.image?',image/*':''),false,true);
   function syncSheet(){
     var w=$('[data-k=web] .sw',sheet); if(w) w.classList.toggle('on',useSearch);
     $$('.sh-pills button',sheet).forEach(function(b){ b.setAttribute('aria-pressed',String(b.getAttribute('data-sp')===mode)) });
@@ -2848,7 +3140,7 @@ function chatPanel(rootSel,cfg){
     atts.forEach(function(a){
       var d=el('div','ap-item'+(a.pending?' pend':''));
       if(a.url){ var im=el('img'); im.alt=''; im.src=a.url; d.append(im) }
-      else { var s=el('span','ap-nm'); s.textContent=(a.pending?'⏳ ':'📄 ')+(a.doc?a.doc.name:a.name); d.append(s) }
+      else { var s=el('span','ap-nm'); s.innerHTML=(a.pending?MDX_IC.clock:MDX_IC.file)+' '+esc(a.doc?a.doc.name:a.name); d.append(s) }
       var x=el('button','ap-x','×'); x.type='button'; x.setAttribute('aria-label','إزالة'); x.onclick=function(){ var i=atts.indexOf(a); if(i>=0){ atts.splice(i,1); if(a.url) URL.revokeObjectURL(a.url); renderPv() } }; d.append(x);
       pv.append(d);
     });
@@ -2868,9 +3160,9 @@ function chatPanel(rootSel,cfg){
         var r=await readDoc(f), i=atts.indexOf(ph); if(i<0) continue;
         atts.splice(i,1);
         if(r.pages){ toast('الملف ممسوح ضوئيًا، سأقرأ أول صفحاته كصور'); r.pages.forEach(pushImg) }
-        else if(r.text&&r.text.trim()) atts.push({doc:{name:r.name,text:r.text}});
+        else if(r.text&&r.text.trim()) atts.push({doc:{name:r.name,text:r.text,big:r.big}});
         else toast('الملف فارغ: '+f.name);
-      }catch(x){ var j=atts.indexOf(ph); if(j>=0) atts.splice(j,1); toast('تعذّرت قراءة '+f.name+' (النوع غير مدعوم أو الملف تالف)') }
+      }catch(x){ var j=atts.indexOf(ph); if(j>=0) atts.splice(j,1); toast(/^(zip|7z)$/.test(x&&x.message)?'تعذّر فتح الأرشيف '+f.name+(x.message==='7z'?' (7z يحتاج إنترنت لتحميل أداة الفك، أو الملف بكلمة سر)':' (قد يكون بكلمة سر أو تالفًا)'):'تعذّرت قراءة '+f.name+' (النوع غير مدعوم أو الملف تالف)') }
       renderPv();
     }
   }
@@ -2885,19 +3177,19 @@ function chatPanel(rootSel,cfg){
     var m=el('div','msg user');
     (att||[]).forEach(function(a){
       if(a.url){ var im=el('img','pic'); im.alt='صورة مرفقة'; im.src=a.url; m.append(im) }
-      else if(a.doc){ var f=el('div','fchip'); f.textContent='📄 '+a.doc.name; m.append(f) }
+      else if(a.doc){ var f=el('div','fchip'); f.innerHTML=MDX_IC.file+' '+esc(a.doc.name); m.append(f) }
     });
     m.append(document.createTextNode(text));
-    m.insertAdjacentHTML('beforeend','<div class="uact"><button type="button" class="link" data-act="edit">✎ تعديل</button></div>');
+    m.insertAdjacentHTML('beforeend','<div class="uact"><button type="button" class="link" data-act="edit">'+MDX_IC.pencil+' تعديل</button></div>');
     msgs.append(m); return m;
   }
   function addAi(){ var m=el('div','msg ai','<div class="md"><span class="dots" aria-label="جارٍ التفكير"><span></span><span></span><span></span></span></div><div class="msg-foot"></div>'); msgs.append(m); return m }
-  function renderAi(m,text){ var st=nearBottom(); m._raw=text; $('.md',m).innerHTML=md(text); if(st) scrollEnd() }
-  function setPhase(m,t){ if(m._phase===t) return; m._phase=t; $('.md',m).innerHTML='<div class="phase"><span class="dots"><span></span><span></span><span></span></span><span>'+esc(t)+'</span></div>'; }
-  function stream(m,t){m._pend=I18N.hideTag(t); if(m._raf) return; m._raf=setTimeout(function(){m._raf=0; renderAi(m,m._pend)},70)}
+  function renderAi(m,text){ var st=nearBottom(); m._raw=text; if(m._live){ MDX_UI.paint(m,text); if(st) scrollEnd(); return } $('.md',m).innerHTML=MDX_UI.top(text)+md(text); if(st) scrollEnd() }
+  function setPhase(m,t){ if(m._phase===t) return; m._phase=t; m._phaseAt=Date.now(); if(m._live){ m._phaseTxt=t; renderAi(m,m._raw||''); return } $('.md',m).innerHTML='<div class="phase"><span class="dots"><span></span><span></span><span></span></span><span>'+esc(t)+'</span></div>'; }
+  function stream(m,t){m._streamAt=Date.now(); m._pend=I18N.hideTag(t); if(m._raf) return; m._raf=setTimeout(function(){m._raf=0; renderAi(m,m._pend)},70)}
   function finishAi(m,text,trunc,via){
-    clearTimeout(m._raf); m._raf=0; renderAi(m,text); $('.md',m).classList.add('reveal');
-    $('.msg-foot',m).innerHTML='<button type="button" class="link" data-act="copymsg">نسخ الإجابة</button><button type="button" class="link" data-act="share">مشاركة</button><button type="button" class="fb" data-act="up" aria-label="رد جيد" aria-pressed="false">👍</button><button type="button" class="fb" data-act="down" aria-label="رد سيئ" aria-pressed="false">👎</button><button type="button" class="link" data-act="regen">أعد الرد</button>'+(via?'<span class="note">⚡ '+esc(via)+'</span>':'')+(trunc?'<span class="note">توقفت الإجابة قبل اكتمالها. اكتب «أكمل» للمتابعة.</span>':'');
+    var was=m._live; clearInterval(m._tick); clearTimeout(m._raf); m._raf=0; m._live=false; renderAi(m,text); if(was&&/```/.test(text)){ try{ m.scrollIntoView({block:'start',behavior:'smooth'}) }catch(e){} } $('.md',m).classList.add('reveal');
+    $('.msg-foot',m).innerHTML='<button type="button" class="link" data-act="copymsg">نسخ الإجابة</button><button type="button" class="link" data-act="share">مشاركة</button><button type="button" class="fb" data-act="up" aria-label="رد جيد" aria-pressed="false">'+MDX_IC.up+'</button><button type="button" class="fb" data-act="down" aria-label="رد سيئ" aria-pressed="false">'+MDX_IC.down+'</button><button type="button" class="link" data-act="regen">أعد الرد</button>'+(via?'<span class="note">⚡ '+esc(via)+'</span>':'')+(trunc?'<span class="note">توقفت الإجابة قبل اكتمالها. اكتب «أكمل» للمتابعة.</span>':'');
     paintRate(m);
   }
   function paintRate(m){ var r=m._t&&m._t.rate; $$('.fb',m).forEach(function(b){ b.setAttribute('aria-pressed',String(b.getAttribute('data-act')===r)) }) }
@@ -2924,13 +3216,14 @@ function chatPanel(rootSel,cfg){
     var sm=await samplePromise;
     if(busy||at!==scope()) return;
     if(!sm){ $('#banner').hidden=false; toast(ERR.unavailable); return }
-    var sys=cfg.getSystem?cfg.getSystem():cfg.system, kind=cfg.kind?cfg.kind():cfg.id;
+    var kind=cfg.kind?cfg.kind(text,A,cur):cfg.id, sys=cfg.getSystem?cfg.getSystem(kind):cfg.system;
     sm=Ext.wrap(sm,kind,function(t){ if(bub){ bub._phase=null; setPhase(bub,t) } });
     var imgs=A.filter(function(a){return a.file}).map(function(a){return a.file}), docs=A.filter(function(a){return a.doc});
     var content=text||(docs.length?I18N.tr('لخّص لي محتوى الملف المرفق وأهم ما فيه.'):imgs.length?I18N.tr(cfg.imageDefault||'اشرح لي هذه الصورة.'):'')||'';
-    var ctxTxt='', budget=90000;
-    docs.forEach(function(a){ if(budget<=0) return; var t=a.doc.text.slice(0,Math.min(40000,budget)); budget-=t.length; ctxTxt+='\n\n[ملف مرفق: '+a.doc.name+(a.doc.text.length>t.length?' — الجزء الأول فقط لطول الملف':'')+']\n'+t+'\n[نهاية الملف]' });
-    var eff=mode; if(eff==='fast'&&(A.length||content.length>350||/حلل|قارن|بالتفصيل|برمج|اكتب كود|خطة|لخص|لخّص|ترجم|اشرح|analy|compare|explain|code|plan|summar|translate/i.test(content))) eff='smart';
+    var ctxTxt='', budget=95000;
+    docs.forEach(function(a){ if(budget<=0) return; var t=a.doc.text.slice(0,Math.min(a.doc.big?90000:40000,budget)); budget-=t.length; ctxTxt+='\n\n[ملف مرفق: '+a.doc.name+(a.doc.text.length>t.length?' — الجزء الأول فقط لطول الملف':'')+']\n'+t+'\n[نهاية الملف]' });
+    var eff=mode; if(eff==='fast'&&(A.length||content.length>350||/حلل|قارن|بالتفصيل|برمج|اكتب كود|خطة|لخص|لخّص|ترجم|اشرح|ازاي|ليه|ليش|احسب|اثبت|وضح|الفرق|عايز|عاوز|اعمل|analy|compare|explain|code|plan|summar|translate/i.test(content))) eff='smart';
+    if(cfg.id==='chat'&&kind!=='chat') eff='deep';
     var SYSX=sys+dateLine()+I18N.rule()+(window.MDX_CI?MDX_CI.build(kind,content):'')+(eff==='fast'?'\n\nوضع سريع: أجب مباشرة وبإيجاز ودون مقدمات.':'')+(A.length?'\n\nأرفق المستخدم ملفات أو صورًا مع رسالته. اعتمد على محتواها الفعلي، واقتبس منها عند الحاجة، ولا تخترع ما لا يظهر فيها، وإن كان جزء منها غير واضح فاذكر ذلك صراحة.':'');
     var wantSearch=useSearch&&kind!=='islam'&&!docs.length&&(eff!=='fast'||/اليوم|حالي|الآن|الان|أحدث|احدث|آخر|اخبار|أخبار|سعر|نتيجة|مباراة|202[5-9]|الطقس|today|latest|news|price/i.test(content));
     ta.value=''; autosize(); refreshEmptyTo(true);
@@ -2938,7 +3231,7 @@ function chatPanel(rootSel,cfg){
     var C=cur||{id:uid(),scope:scope(),title:content.replace(/\s+/g,' ').slice(0,45),turns:[],ts:0,pin:false};
     cur=C; ls('mudex:cur:'+C.scope,C.id);
     var mark=(imgs.length?'\n[صور مرفقة: '+imgs.length+']':'')+(docs.length?'\n[ملفات مرفقة: '+docs.map(function(a){return a.doc.name}).join('، ')+']':'');
-    var turn={role:'user',content:content+mark}; if(ctxTxt) turn.ctx=ctxTxt.slice(0,30000); C.turns.push(turn); userEl._t=turn; if(A.length) ATT.set(turn,A); persist(C);
+    var turn={role:'user',content:content+mark}; if(ctxTxt) turn.ctx=ctxTxt.slice(0,60000); C.turns.push(turn); userEl._t=turn; if(A.length) ATT.set(turn,A); persist(C);
     atts=[]; renderPv();   // object URLs stay alive for the bubble
     var hs=C.turns.slice(eff==='fast'?-8:-14); while(hs.length&&hs[0].role!=='user') hs.shift();
     var hist=hs.map(function(t){return {role:t.role,content:t.content}}), left=2;
@@ -2947,14 +3240,41 @@ function chatPanel(rootSel,cfg){
     var SI=null;
     if(kind==='code'&&window.MDX_SITE){ try{ SI=MDX_SITE.prepare(content,hist) }catch(e){ SI=null } }
     if(SI){ hist=SI.hist; SYSX+=SI.add; }
-    var smR=async function(a,b){ try{ return await sm(a,b) }catch(e){ if(e&&e.code==='network'&&!(b&&b.signal&&b.signal.aborted)){ await new Promise(function(r){setTimeout(r,1500)}); return sm(a,b) } throw e } };
+    var CONT='أكمل من آخر حرف توقفت عنده بالضبط، بلا تكرار وبلا مقدمة، ولا تفتح كتلة كود جديدة.';
+    var dedup=function(a,x){ if(x.length<40||a.length<40) return x; var t=a.slice(-400), p=t.indexOf(x.slice(0,40)); while(p>=0){ var ov=t.length-p; if(x.slice(0,ov)===t.slice(p)) return x.slice(ov); p=t.indexOf(x.slice(0,40),p+1) } return x };
+    var joinT=function(a,x){ if((a.match(/```/g)||[]).length%2===1) x=x.replace(/^\s*```[\w-]*[ \t]*\n/,''); return a+dedup(a,x) };
+    var needMore=function(s){ if(kind!=='code') return false; if((s.match(/```/g)||[]).length%2===0) return false; var b=s.slice(s.lastIndexOf('```')); return !(/^```html/i.test(b)&&/<\/html>\s*$/i.test(b)) };
+    var dly=function(ms){return new Promise(function(r){setTimeout(r,ms)})};
+    var FATAL=/^(no_keys|bad_key|not_granted|sampling_disabled|session_expired|access_denied|invalid_json|images_unavailable|cancelled)$/;
+    /* يعيد المحاولة تلقائيًا عند أخطاء الشبكة/المزود، ولو انقطع الرد في المنتصف يكمل من نفس المكان */
+    var smR=async function(a,b){
+      var acc='', fails=0, bb=b;
+      for(;;){
+        var inp=a, oo=bb, base0=acc;
+        if(acc){ inp=[{role:'user',content:SYSX}].concat(hist,[{role:'assistant',content:acc},{role:'user',content:CONT}]); oo=Object.assign({},bb,{onText:function(u){ if(b.onText) b.onText({text:joinT(base0,u.text)}) }}) }
+        try{ var rr=await sm(inp,oo); return acc?Object.assign({},rr,{text:joinT(acc,rr.text)}):rr }
+        catch(e){
+          if(my.signal.aborted||(e&&FATAL.test(e.code||''))){ if(acc&&e) e.text=joinT(acc,e.text||''); throw e }
+          var had=acc.length;
+          if(e&&e.text) acc=acc?joinT(acc,e.text):e.text;
+          if(acc.length>had+300) fails=Math.max(0,fails-2);
+          var rl=!!(e&&e.code==='rate_limited');
+          if(++fails>(rl?3:7)){ if(acc&&e) e.text=acc; throw e }
+          if(fails>=3&&bb.modelTier==='complex') bb=Object.assign({},bb,{modelTier:'default'});
+          setPhase(bub,(acc?'انقطع الاتصال، أكمل البناء تلقائيًا… (':'تعذّر الاتصال، أجرّب مزودًا آخر… (')+fails+')');
+          await dly(rl?Math.min(4000*fails,12000):Math.min(700*fails,4000));
+        }
+      }
+    };
     var input=[{role:'user',content:SYSX}].concat(hist);
     var bub=addAi(); scrollEnd();
+    if(kind==='code'){ bub._live=true; bub._t0=Date.now(); bub._tick=setInterval(function(){ if(!bub._live){ clearInterval(bub._tick); return } MDX_UI.tick(bub) },1000); bub._ctx={q:content,files:docs.map(function(a){return a.doc.name}),imgs:imgs.length,mode:SI&&SI.mode}; renderAi(bub,'') }
     var my=ctl=new AbortController(); setBusy(true);
     var md_=eff, stage=1;
     try{
       var base={signal:my.signal,cache:false,temp:(kind==='code'?(SI?SI.temp:0.2):(kind==='islam'||kind==='solve')?0.1:md_==='fast'?0.5:0.3)};
-      var tier=md_==='fast'?'quick':(kind==='code'?'complex':'default');
+      var hardQ=kind==='solve'||/معادل|احسب|برهن|اثبت|خوارزم|prove|calculat|algorithm|optimi[sz]/i.test(content)||content.length>500;
+      var tier=md_==='fast'?'quick':((kind==='code'||hardQ)?'complex':'default');
       if(imgs.length) base.images=imgs;
       var r;
       if(md_==='deep'){
@@ -2978,16 +3298,20 @@ function chatPanel(rootSel,cfg){
         r=await smR(input,Object.assign({modelTier:tier,search:wantSearch,onText:function(u){stream(bub,u.text)}},base));
       }
       /* إكمال تلقائي لو الرد اتقطع (مهم للمواقع الطويلة) */
-      var full=r.text, cut=r.truncated, via=r.via;
-      for(var n=0;cut&&n<3&&!my.signal.aborted;n++){
-        var more=hist.concat([{role:'assistant',content:full},{role:'user',content:'أكمل من آخر حرف توقفت عنده بالضبط، بلا تكرار وبلا مقدمة، ولا تفتح كتلة كود جديدة.'}]);
-        more=[{role:'user',content:SYSX}].concat(more);
-        var open=(full.match(/```/g)||[]).length%2===1;
-        var join=function(x){ if(open) x=x.replace(/^\s*```[\w-]*[ \t]*\n/,''); return full+x };
+      var full=r.text, cut=r.truncated||needMore(r.text), via=r.via;
+      for(var n=0,fl=0,idle=0;cut&&n<14&&!my.signal.aborted;n++){
+        var more=[{role:'user',content:SYSX}].concat(hist.concat([{role:'assistant',content:full},{role:'user',content:CONT}]));
+        var join=function(x){ return joinT(full,x) };
+        setPhase(bub,'أكمل بناء الملف (جزء '+(n+2)+')…');
         try{
           var r2=await sm(more,Object.assign({},base,{modelTier:tier,onText:function(u){stream(bub,join(u.text))}}));
-          full=join(r2.text); cut=r2.truncated;
-        }catch(x){ if(x&&x.text) full=join(x.text); break }
+          var _l=full.length; full=join(r2.text); cut=r2.truncated||needMore(full); fl=0; if(full.length-_l<30){ if(++idle>=2) cut=false } else idle=0;
+        }catch(x){
+          if(my.signal.aborted||(x&&FATAL.test(x.code||''))) break;
+          if(x&&x.text) full=join(x.text);
+          if(++fl>5) break;
+          await dly(Math.min(900*fl,4000)); n--;
+        }
       }
       var qaNote='';
       if(kind==='code'&&window.MDX_SITE&&!cut&&!my.signal.aborted&&/```html/i.test(full)){
@@ -3013,7 +3337,7 @@ function chatPanel(rootSel,cfg){
       }else{
         bub.innerHTML='<div class="err">'+esc(errMsg(err))+'</div>';
       }
-    }finally{ if(ctl===my){ setBusy(false); ctl=null; } }
+    }finally{ bub._live=false; clearInterval(bub._tick); if(ctl===my){ setBusy(false); ctl=null; } }
   });
   function refreshEmptyTo(hidden){empty.hidden=hidden}
 
@@ -3065,10 +3389,25 @@ function chatPanel(rootSel,cfg){
   PANELS[cfg.id]=api; return api;
 }
 
-chatPanel('#p-chat',{id:'chat',image:true,imageDefault:'اشرح لي هذه الصورة.',system:SYS.chat,mode:'fast',first:true,title:'اسألني أي شيء',sub:'معلومات وتحليل واستنتاج بسرعة، بالعربية أو بأي لغة.',placeholder:'اكتب سؤالك هنا…',suggestions:['اشرح لي الذكاء الاصطناعي ببساطة','قارن بين شراء سيارة وتأجيرها مع الإيجابيات والسلبيات','لخّص لي فكرة كتاب «العادات الذرية»','ساعدني في ترتيب جدول مذاكرة أسبوعي']});
-chatPanel('#p-islam',{id:'islam',mode:'deep',system:SYS.islam,title:'الأسئلة الدينية',sub:'إجابات بالأدلة مع ذكر الخلاف المعتبر. للفتوى الشخصية ارجع إلى أهل العلم.',placeholder:'اكتب سؤالك الشرعي…',suggestions:['ما حكم الجمع بين الصلاتين في السفر؟','اشرح معنى آية الكرسي باختصار','ما شروط صحة الصيام وما مفسداته؟','كيف أحسب زكاة المال؟']});
-chatPanel('#p-solve',{id:'solve',mode:'deep',system:SYS.solve,image:true,imageDefault:'حلّ الأسئلة في الصورة المرفقة مع الشرح.',title:'حلّ الاختبارات',sub:'الصق الأسئلة أو أرفق صورة الورقة، وسأحلّها خطوة بخطوة مع الشرح.',placeholder:'الصق أسئلة الاختبار هنا أو أرفق صورة…',suggestions:['حلّ المعادلة 2س² − 5س − 3 = 0 مع الشرح','اشرح الفرق بين الخلية النباتية والحيوانية في أسئلة اختيار من متعدد']});
-chatPanel('#p-code',{id:'code',mode:'deep',image:true,imageDefault:'نفّذ المطلوب اعتمادًا على الصورة المرفقة.',system:SYS.code,title:'البرمجة وتصميم المواقع',sub:'مواقع وتطبيقات وسكربتات بكل اللغات، مع معاينة مباشرة لصفحات HTML.',placeholder:'صف ما تريد بناءه…',suggestions:['صمّم صفحة هبوط هادئة لمطعم بتصميم متجاوب','اكتب سكربت Python يرتّب ملفات مجلد حسب نوعها','ابنِ API بسيطًا بـ Node.js لإدارة المهام','اشرح الفرق بين async وthreads مع مثال']});
+var ROUTE={
+  code:/(كود|برمج|سكربت|سكريبت|موقع|صفحة هبوط|تطبيق|html|css|javascript|typescript|python|react|node\.?js|flutter|kotlin|android|\bapi\b|\bsql\b|function|debug|\bbug\b|exception|stack ?trace|landing|website|component|دالة|بايثون|جافا|واجهة|ميزة في الموقع|اصلح|أصلح|عدّل على|عدل على)/i,
+  islam:/(يجوز|حلال|حرام|فتوى|حكم (ال)?(صلاة|صيام|زكاة|بيع|نكاح|طلاق)|الشرع|شرعي|شرعًا|شرعا|آية|ايه قرآنية|حديث نبوي|القرآن|قرآن|سورة|الفقه|فقه|الوضوء|الصلاة|الصيام|الزكاة|تفسير)/,
+  solve:/(حل(ّ)? (الاختبار|الامتحان|الأسئلة|الاسئلة|هذه الأسئلة|المعادلة|المسألة|المسائل)|اختيار من متعدد|امتحان|اختبار|\bmcq\b|\bsolve\b|\bexam\b|معادلة|مسألة|تمرين|واجب)/i
+};
+function routeKind(t,A,C){
+  t=String(t||'');
+  var hasZip=(A||[]).some(function(a){return a.doc&&/\.(zip|7z|html?|css|jsx?|tsx?|py|java|php|kt|go|rs|cs|cpp)$/i.test(a.doc.name)||a.pending});
+  var prev=C&&C.turns&&C.turns.length?C.turns[C.turns.length-1].content:'';
+  if(ROUTE.islam.test(t)&&!ROUTE.code.test(t)) return 'islam';
+  if(hasZip||ROUTE.code.test(t)) return 'code';
+  if(ROUTE.solve.test(t)||((A||[]).some(function(a){return a.file})&&/حل|أجب|اجب|solve|answer/i.test(t))) return 'solve';
+  if(/```/.test(prev)&&t.length<400&&!ROUTE.islam.test(t)) return 'code';
+  return 'chat';
+}
+chatPanel('#p-chat',{id:'chat',image:true,imageDefault:'اشرح لي هذه الصورة.',system:SYS.chat,mode:'fast',first:true,title:'اسألني أي شيء',sub:'شات عام واحد: أسئلة وتحليل، برمجة وتصميم مواقع، حل اختبارات، وأسئلة دينية. أرفق صور أو ملفات أو ZIP/7z.',placeholder:'اكتب سؤالك أو صف ما تريد بناءه…',
+  kind:function(t,A,C){return routeKind(t,A,C)}, getSystem:function(k){return SYS[k]||SYS.chat},
+  suggestions:['اشرح لي الذكاء الاصطناعي ببساطة','صمّم صفحة هبوط هادئة لمطعم بتصميم متجاوب','اكتب سكربت Python يرتّب ملفات مجلد حسب نوعها','حلّ المعادلة 2س² − 5س − 3 = 0 مع الشرح','ما شروط صحة الصيام وما مفسداته؟']});
+PANELS.code=PANELS.islam=PANELS.solve=PANELS.chat;
 
 /* ---------- quiz ---------- */
 var Q={qs:[],i:0,picks:[],meta:{},ctl:null};
@@ -4392,7 +4731,7 @@ function cutChips(box,ta,list){ list.forEach(function(t){ var b=document.createE
     }
     var u=getU(), h='<div class="gbox" dir="rtl">';
     if(u){
-      h+='<div class="gme">'+(u.picture?'<img alt="" referrerpolicy="no-referrer" src="'+esc(u.picture)+'">':'')+'</div><h3>'+esc(u.name)+'</h3><p>'+esc(u.email)+'</p><div class="row" style="justify-content:center;margin:0"><button type="button" class="btn" id="gOut">تسجيل الخروج</button><button type="button" class="btn" id="gX">إغلاق</button></div></div>';
+      h+='<div class="gme">'+(u.picture?'<img alt="" referrerpolicy="no-referrer" src="'+esc(u.picture)+'">':'')+'</div><h3>'+esc(u.name)+'</h3><p>'+esc(u.email)+'</p>'+(window.MDX_UI?MDX_UI.usage():'')+'<div class="row" style="justify-content:center;margin:0"><button type="button" class="btn" id="gOut">تسجيل الخروج</button><button type="button" class="btn" id="gX">إغلاق</button></div></div>';
       modal.innerHTML=h; modal.hidden=false;
       modal.querySelector('#gOut').onclick=function(){ ls(KEY,null); try{ window.google&&google.accounts&&google.accounts.id.disableAutoSelect() }catch(e){} paint(); close(); toast('تم تسجيل الخروج') };
       modal.querySelector('#gX').onclick=close; return;
@@ -4449,7 +4788,7 @@ function pjShowList(){
   var g=$('#pjGrid'); g.innerHTML='';
   PROJECTS.forEach(function(p){
     var n=CHATS.filter(function(c){return c.scope==='p:'+p.id}).length;
-    var b=el('button','pj-card','<b>📁 '+esc(p.name)+'</b><span>محادثات: '+n+' · ملفات: '+p.files.length+'</span>'); b.type='button'; b.onclick=function(){pjOpen(p.id)}; g.append(b);
+    var b=el('button','pj-card','<b>'+MDX_IC.folder+' '+esc(p.name)+'</b><span>محادثات: '+n+' · ملفات: '+p.files.length+'</span>'); b.type='button'; b.onclick=function(){pjOpen(p.id)}; g.append(b);
   });
 }
 function pjOpen(id,chatId){
@@ -4490,7 +4829,7 @@ pjShowList();
 
 /* ---------- history drawer ---------- */
 var SCOPES={chat:'المحادثة',islam:'الأسئلة الدينية',solve:'حل الاختبارات',code:'البرمجة'};
-function scopeName(s){ if(s.slice(0,2)!=='p:') return SCOPES[s]||s; var p=PROJECTS.filter(function(x){return 'p:'+x.id===s})[0]; return '📁 '+(p?p.name:'مشروع') }
+function scopeName(s){ if(s.slice(0,2)!=='p:') return SCOPES[s]||s; var p=PROJECTS.filter(function(x){return 'p:'+x.id===s})[0]; return (p?p.name:'مشروع') }
 function panelOf(s){ return PANELS[s.slice(0,2)==='p:'?'project':s] }
 function drGroup(c){ if(c.pin) return 'مثبتة'; var d=new Date(); d.setHours(0,0,0,0); var diff=d.getTime()-c.ts; return diff<=0?'اليوم':diff<=864e5?'أمس':diff<=6*864e5?'آخر 7 أيام':'أقدم' }
 var SR_MAP={'أ':'ا','إ':'ا','آ':'ا','ٱ':'ا','ى':'ي','ة':'ه'}, SR_CACHE=typeof WeakMap==='function'?new WeakMap():null;
@@ -4520,9 +4859,9 @@ function drPaint(){
     var g=drGroup(c); if(g!==last){box.append(el('h3',null,g)); last=g}
     var api=panelOf(c.scope), row=el('div','dr-item'+(api&&api.current()===c?' on':''));
     var o=el('button','dr-open','<b>'+(words.length?srHL(c.title,words):esc(c.title))+'</b><span>'+(words.length?srSnip(c,words):esc(scopeName(c.scope)))+'</span>'); o.type='button'; o.onclick=function(){drOpen(c)}; row.append(o);
-    [['📌',c.pin?'إلغاء التثبيت':'تثبيت',function(){c.pin=!c.pin; saveChats(); drPaint()}],
-     ['✏️','إعادة تسمية',function(){ var i=el('input'); i.type='text'; i.value=c.title; i.maxLength=80; row.innerHTML=''; row.append(i); i.focus(); var done=function(){ if(!i.isConnected) return; c.title=i.value.trim()||c.title; saveChats(); drPaint() }; i.onkeydown=function(e){if(e.key==='Enter') done()}; i.onblur=done }],
-     ['🗑','حذف',function(b){ if(b.textContent==='🗑'){b.textContent='تأكيد؟'; return} c.dead=true; CHATS=CHATS.filter(function(x){return x!==c}); saveChats(); if(api&&api.current()===c) api.load(''); if(!PJ) pjShowList(); drPaint() }]
+    [[MDX_IC.pin,c.pin?'إلغاء التثبيت':'تثبيت',function(){c.pin=!c.pin; saveChats(); drPaint()}],
+     [MDX_IC.pencil,'إعادة تسمية',function(){ var i=el('input'); i.type='text'; i.value=c.title; i.maxLength=80; row.innerHTML=''; row.append(i); i.focus(); var done=function(){ if(!i.isConnected) return; c.title=i.value.trim()||c.title; saveChats(); drPaint() }; i.onkeydown=function(e){if(e.key==='Enter') done()}; i.onblur=done }],
+     [MDX_IC.trash,'حذف',function(b){ if(!b.dataset.cf){b.dataset.cf='1'; b.textContent='تأكيد؟'; return} c.dead=true; CHATS=CHATS.filter(function(x){return x!==c}); saveChats(); if(api&&api.current()===c) api.load(''); if(!PJ) pjShowList(); drPaint() }]
     ].forEach(function(a){ var b=el('button','dr-act',a[0]); b.type='button'; b.title=a[1]; b.setAttribute('aria-label',a[1]); b.onclick=function(){a[2](b)}; row.append(b) });
     box.append(row);
   });
@@ -4558,7 +4897,7 @@ $('#drFile').onchange=async function(){
 };
 
 /* ---------- tabs and hash routing ---------- */
-var TABS=[['chat','المحادثة'],['projects','المشاريع'],['quiz','الاختبارات'],['solve','حل الاختبارات'],['code','البرمجة'],['image','الصور'],['video','الفيديو'],['vfx','قص الصور وتحسين الجودة'],['islam','الأسئلة الدينية']];
+var TABS=[['chat','المحادثة'],['projects','المشاريع'],['quiz','الاختبارات'],['image','الصور'],['video','الفيديو'],['vfx','قص الصور وتحسين الجودة']];
 var tabBox=$('#tabs');
 TABS.forEach(function(t){
   var b=el('button','tab',esc(t[1])); b.type='button'; b.setAttribute('role','tab'); b.id='t-'+t[0]; b.setAttribute('aria-controls','p-'+t[0]);
