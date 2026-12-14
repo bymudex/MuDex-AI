@@ -1204,12 +1204,16 @@ if(document.readyState==="complete")hide();else addEventListener("load",hide);se
 </div>
 
 <div class="overlay" id="preview" hidden>
-  <div class="bar2"><span>معاينة الصفحة</span><button type="button" class="btn" id="previewClose">إغلاق</button></div>
+  <div class="bar2"><span>معاينة الصفحة</span><span style="display:flex;gap:8px"><button type="button" class="btn" id="previewCode">الكود</button><button type="button" class="btn" id="previewShare">مشاركة</button><button type="button" class="btn" id="previewClose">إغلاق</button></span></div>
   <iframe id="previewFrame" sandbox="allow-scripts" title="معاينة"></iframe>
 </div>
 <div class="overlay" id="lightbox" hidden>
   <div class="bar2"><span>الصورة</span><span style="display:flex;gap:8px"><button type="button" class="btn" id="lbSvg">حفظ SVG</button><button type="button" class="btn" id="lbPng">حفظ PNG</button></span></div>
   <div class="lb-body"><img id="lbImg" alt="الصورة"></div>
+</div>
+<div class="overlay" id="codeView" hidden>
+  <div class="bar2"><span id="cvTitle">الكود</span><span style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn" id="cvCopy">نسخ</button><button type="button" class="btn" id="cvSave">حفظ</button><button type="button" class="btn" id="cvShare">مشاركة</button><button type="button" class="btn" id="cvClose">إغلاق</button></span></div>
+  <div class="cv-body"><div class="cv-tabs" id="cvTabs"></div><pre class="cv-pre"><code id="cvCode"></code></pre></div>
 </div>
 <div class="drawer" id="drawer" hidden><aside role="dialog" aria-modal="true" aria-label="المحادثات المحفوظة">
   <div class="dr-head"><h2>المحادثات</h2></div>
@@ -1470,6 +1474,33 @@ button.agx-card:hover{background:var(--surface-2)}
 .agx.done{position:sticky;top:calc(var(--stk,48px) + env(safe-area-inset-top,0px) + 6px);z-index:8;box-shadow:0 6px 18px rgba(0,0,0,.14)}
 .ic-w{display:inline-flex;vertical-align:middle}
 .dotc{display:inline-block;width:.7em;height:.7em;border-radius:50%;vertical-align:baseline;margin-inline:2px}
+/* كارت المشروع الدائم + عارض الكود */
+.pjc{border:1px solid var(--line);background:var(--surface);border-radius:14px;margin:0 0 12px;overflow:hidden}
+.pjc-h{display:flex;justify-content:space-between;align-items:baseline;gap:8px;padding:11px 14px;border-bottom:1px solid var(--line)}
+.pjc-h b{font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pjc-h span{font-size:12px;color:var(--muted);flex:none}
+.pjc-row{display:flex;align-items:stretch;border-bottom:1px solid var(--line)}
+.pjc-main{flex:1;min-width:0;display:flex;align-items:center;gap:10px;padding:10px 14px;background:none;border:0;color:inherit;font:inherit;text-align:start;cursor:pointer}
+.pjc-main:hover{background:var(--surface-2)}
+.pjc-nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;font-size:14px}
+.pjc-ln{flex:none;font-size:12px;color:var(--muted)}
+.pjc-sh{flex:none;width:44px;display:flex;align-items:center;justify-content:center;background:none;border:0;border-inline-start:1px solid var(--line);color:var(--muted);cursor:pointer}
+.pjc-sh:hover{background:var(--surface-2);color:var(--accent)}
+.pjc-act{display:flex;gap:8px;flex-wrap:wrap;padding:10px 14px}
+.pjc-b{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);background:var(--bg);color:var(--fg);border-radius:999px;padding:8px 16px;font:inherit;font-weight:600;font-size:13.5px;cursor:pointer}
+.pjc-b.pri{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.overlay .bar2 .btn{color:var(--fg)}
+#codeView{z-index:45}
+#codeView .bar2{flex-wrap:wrap;gap:8px}
+.cv-body{flex:1;min-height:0;display:flex;flex-direction:column;background:var(--bg);border-radius:12px;overflow:hidden;--tk-k:#8e3fb0;--tk-s:#1f7a45;--tk-c:#6f7f82;--tk-n:#c2410c;--tk-t:#1b6fa8;--tk-f:#0e7490;--tk-a:#a16207;--tk-v:#0e7490}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]) .cv-body{--tk-k:#c792ea;--tk-s:#9ccc8f;--tk-c:#7d8f92;--tk-n:#f2a272;--tk-t:#7fb8e8;--tk-f:#67d4cf;--tk-a:#e5c07b;--tk-v:#67d4cf}}
+:root[data-theme="dark"] .cv-body{--tk-k:#c792ea;--tk-s:#9ccc8f;--tk-c:#7d8f92;--tk-n:#f2a272;--tk-t:#7fb8e8;--tk-f:#67d4cf;--tk-a:#e5c07b;--tk-v:#67d4cf}
+.cv-tabs{display:flex;gap:6px;overflow-x:auto;padding:8px;border-bottom:1px solid var(--line)}
+.cv-tabs:empty{display:none}
+.cv-tabs button{flex:none;border:1px solid var(--line);background:var(--surface);color:var(--fg);border-radius:999px;padding:5px 14px;font:inherit;font-size:13px;cursor:pointer}
+.cv-tabs button[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.cv-pre{flex:1;margin:0;overflow:auto;padding:14px;direction:ltr;text-align:left;font:13px/1.65 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--fg);tab-size:2}
+.cv-pre code{font:inherit;white-space:pre}
 </style>
 <script>
 /* MuDex v2: أيقونات SVG، عرض بناء حي بكروت الملفات، قراءة ZIP/7z، وشريط الاستهلاك */
@@ -1578,15 +1609,37 @@ window.MDX_UI=(function(){
     if(m._sig===sig&&box.querySelector('.agx')){ var ss=box.querySelectorAll('.agx-card .s'); cs.forEach(function(c,i){ if(ss[i]) ss[i].textContent=subOf(c) }); tick(m); return }
     m._sig=sig; box.innerHTML=live(text,m);
   }
-  /* شريط علوي للرسالة بعد الاكتمال: كروت الملفات وزر معاينة */
+  /* كارت المشروع الدائم بعد الاكتمال: ملفات + مشاركة + معاينة + عرض الكود كاملًا */
+  var SHIC='<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 10.5l6.8-4M8.6 13.5l6.8 4"/></svg>';
+  var CDIC='<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5M14 4l-4 16"/></svg>';
+  /* البلوك الكبير يختفي من الشات ويُمثَّل بكارت */
+  var site=false; /* الرسالة فيها صفحة HTML: كل css/js فيها يصير كارت حتى لو قصير */
+  function isBig(lg,code,closed){
+    lg=lang(lg);
+    return !!closed&&lg!=='svg'&&!!String(code||'').trim()&&(lg==='html'||(site&&(lg==='css'||lg==='js'))||lines(code)>=20);
+  }
   function top(text){
-    if(text.indexOf('```')<0) return '';
-    var fs=files(text).filter(function(f){ return f.closed&&f.code.trim() });
+    site=false;
+    if(!text||text.indexOf('```')<0) return '';
+    site=files(text).some(function(f){ return f.lg==='html'&&f.closed&&f.code.trim() });
+    var fs=files(text).filter(function(f){ return isBig(f.lg,f.code,f.closed) });
     if(!fs.length) return '';
-    var tot=0, hasHtml=false; fs.forEach(function(f){ tot+=lines(f.code); if(f.lg==='html') hasHtml=true });
-    if(!hasHtml&&(tot<15||fs.length<2)&&tot<40) return '';
+    var byI={}, title='', hasHtml=false, tot=0;
+    fs.forEach(function(f){
+      byI[f.i]=f.lg;
+      if(f.lg==='html'){ hasHtml=true; if(!title){ var t=/<title[^>]*>([^<]*)/i.exec(f.code); if(t&&t[1].trim()) title=t[1].trim() } }
+    });
     var cs=cards(fs,false);
-    return '<div class="agx done"><div class="agx-cards">'+cs.map(function(x){ return cardHtml(x,false) }).join('')+'</div>'+(hasHtml?'<button type="button" class="agx-prev" data-act="previewtop">'+MDX_IC.eye+'\u0645\u0639\u0627\u064a\u0646\u0629 \u0627\u0644\u0645\u0648\u0642\u0639</button>':'')+'</div>';
+    cs.forEach(function(c){ tot+=c.l });
+    var rows=cs.map(function(c){
+      var p=byI[c.i]==='html'?c.t:'all', col=TAGC[c.t]||'#5b6b73';
+      var at=' data-i="'+c.i+'" data-p="'+p+'"';
+      return '<div class="pjc-row"><button type="button" class="pjc-main" data-act="opencard"'+at+'><span class="agx-tag" style="background:'+col+'">'+E(c.t.toUpperCase().slice(0,5))+'</span><span class="pjc-nm">'+E(c.n)+'</span><span class="pjc-ln">'+c.l+' سطر</span></button>'+
+        '<button type="button" class="pjc-sh" data-act="sharecard"'+at+' aria-label="مشاركة" title="مشاركة">'+SHIC+'</button></div>';
+    }).join('');
+    return '<div class="pjc"><div class="pjc-h"><b>'+E(title||(hasHtml?'الموقع':'الملفات'))+'</b><span>'+cs.length+' ملف · '+tot+' سطر</span></div>'+rows+
+      '<div class="pjc-act">'+(hasHtml?'<button type="button" class="pjc-b pri" data-act="previewtop">'+MDX_IC.eye+'معاينة الموقع</button>':'')+
+      '<button type="button" class="pjc-b" data-act="viewcode">'+CDIC+'عرض الكود كاملًا</button></div></div>';
   }
   /* شريط الاستهلاك داخل كرت الحساب */
   function usage(){
@@ -1641,7 +1694,7 @@ window.MDX_UI=(function(){
     }
     return {name:f.name,big:true,text:'[\u0623\u0631\u0634\u064a\u0641 '+f.name+': '+all.length+' \u0645\u0644\u0641]\n\u0647\u064a\u0643\u0644 \u0627\u0644\u0645\u0644\u0641\u0627\u062a:\n'+tree+body+(skipped?'\n\n[\u0644\u0645 \u062a\u064f\u0642\u0631\u0623 '+skipped+' \u0645\u0644\u0641\u0627\u062a \u0644\u0636\u064a\u0642 \u0627\u0644\u062d\u062f]':'')};
   }
-  return {live:live,top:top,usage:usage,readArchive:readArchive,files:files,paint:paint,tick:tick};
+  return {live:live,top:top,usage:usage,readArchive:readArchive,files:files,paint:paint,tick:tick,split:split,isBig:isBig,cards:cards};
 })();
 </script>
 
@@ -2160,6 +2213,7 @@ var HL=(function(){
 })();
 function codeBlock(lang,code,closed){
   var lg=(lang||'').split(/\s/)[0].toLowerCase(), l=esc(lg||'code'), card='';
+  if(window.MDX_UI&&MDX_UI.isBig(lg,code,closed)) return '';
   var isHtml=lg==='html'||lg==='htm', isSvg=lg==='svg';
   if(closed&&isHtml){
     var tm=/<title>([^<]*)<\/title>/i.exec(code);
@@ -2200,13 +2254,118 @@ function handleActions(e,getRaw){
   if(act==='openimg'&&box) openLightbox(box.querySelector('code').textContent);
   else if(act==='dl'&&box){ var lg=b.getAttribute('data-lang'), ex={html:'html',htm:'html',css:'css',javascript:'js',js:'js',python:'py',py:'py',json:'json',svg:'svg',typescript:'ts',ts:'ts',java:'java',cpp:'cpp',c:'c',php:'php',sql:'sql',bash:'sh',sh:'sh',kotlin:'kt',kt:'kt',kts:'kts',gradle:'gradle',groovy:'gradle',xml:'xml',yaml:'yml',yml:'yml',swift:'swift',go:'go',rust:'rs',rs:'rs',csharp:'cs',cs:'cs',dart:'dart',markdown:'md',md:'md',jsx:'jsx',tsx:'tsx'}[lg]||'txt'; saveFile(ex==='html'?'index.html':'mudex-code.'+ex,box.querySelector('code').textContent); }
   else if(act==='copy'&&box) copyText(box.querySelector('code').textContent,b);
-  else if(act==='preview'&&box){ var _pc=box.querySelector('code').textContent; $('#previewFrame').srcdoc=window.MDX_SITE?MDX_SITE.withShim(_pc):_pc; $('#preview').hidden=false; }
-  else if(act==='previewtop'){ var mm=b.closest('.msg'), hs=mm?mm.querySelectorAll('.code[data-lg="html"] code'):[]; if(hs.length){ $('#previewFrame').srcdoc=window.MDX_SITE?MDX_SITE.withShim(hs[hs.length-1].textContent):hs[hs.length-1].textContent; $('#preview').hidden=false } }
-  else if(act==='gofile'){ var m2=b.closest('.msg'), w=m2&&m2.querySelectorAll('.codewrap')[+b.getAttribute('data-i')]; if(w){ w.classList.add('open'); w.scrollIntoView({behavior:'smooth',block:'start'}) } }
+  else if(act==='preview'&&box) showPage(box.querySelector('code').textContent,'',-1);
+  else if(act==='opencard'||act==='sharecard'||act==='previewtop'||act==='viewcode'){
+    var mc=b.closest('.msg'), raw=getRaw&&mc?getRaw(mc):'', ci=+b.getAttribute('data-i'), cp=b.getAttribute('data-p')||'';
+    if(act==='opencard'){ if(cp==='html') openPage(raw,ci); else cvOpen(raw,ci,cp) }
+    else if(act==='sharecard'){ var pl=cardPayload(raw,ci,cp); if(pl&&pl.code.trim()) shareCode(pl.name,pl.code); else toast('لا يوجد ما يُشارَك') }
+    else if(act==='previewtop'){ var hf=pickHtml(raw); if(hf) openPage(raw,hf.i); else toast('لا توجد صفحة لعرضها') }
+    else cvOpen(raw,-1,'');
+  }
   else if(act==='fold'){ var w2=b.closest('.codewrap'); if(w2) w2.classList.toggle('open') }
   else if(act==='copymsg'){ var m=b.closest('.msg'); copyText(getRaw?getRaw(m):'',b); }
 }
 $('#previewClose').onclick=function(){$('#preview').hidden=true; $('#previewFrame').srcdoc='';};
+/* ===== معاينة مستقلة + عارض الكود + مشاركة ===== */
+var PV={html:'',raw:'',i:-1};
+function bname(p){ return String(p||'').split('/').pop().toLowerCase() }
+function pfiles(raw){ return window.MDX_UI?MDX_UI.files(raw||''):[] }
+function pickHtml(raw){
+  var fs=pfiles(raw).filter(function(f){ return f.lg==='html'&&f.closed&&f.code.trim() }), k;
+  for(k=0;k<fs.length;k++) if(bname(fs[k].name)==='index.html') return fs[k];
+  return fs[0]||null;
+}
+/* يدمج ملفات CSS و JS المحلية داخل صفحة HTML واحدة */
+function standalone(raw,i){
+  var fs=pfiles(raw), f=fs[i]; if(!f) return '';
+  var css=fs.filter(function(x){ return x.lg==='css'&&x.code.trim() }), js=fs.filter(function(x){ return x.lg==='js'&&x.code.trim() });
+  function local(u){ return u&&!/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(u) }
+  function find(list,ref){
+    var b=bname(ref), k, un=[];
+    for(k=0;k<list.length;k++){ if(list[k].name){ if(bname(list[k].name)===b) return list[k] } else un.push(list[k]) }
+    if(list.length===1) return list[0];
+    return un.length===1?un[0]:null;
+  }
+  function clean(c){ return c.replace(/^\s*(?:\/\/|\/\*)\s*FILE:[^\n]*\n/i,'') }
+  var h=f.code.replace(/<link\b[^>]*>/gi,function(tag){
+    if(!/rel\s*=\s*["']?stylesheet/i.test(tag)) return tag;
+    var m=/href\s*=\s*["']([^"']+)["']/i.exec(tag); if(!m||!local(m[1])) return tag;
+    var c=find(css,m[1]); return c?'<style>\n'+clean(c.code).replace(/<\/style/gi,'<\\/style')+'\n</style>':tag;
+  });
+  h=h.replace(/<script\b([^>]*?)\bsrc\s*=\s*["']([^"']+)["']([^>]*)>\s*<\/script>/gi,function(tag,a,u,b){
+    if(!local(u)) return tag;
+    var c=find(js,u); if(!c) return tag;
+    var ty=/type\s*=\s*["']module["']/i.test(a+b)?' type="module"':'';
+    return '<script'+ty+'>\n'+clean(c.code).replace(/<\/script/gi,'<\\/script')+'\n<\/script>';
+  });
+  return h;
+}
+function showPage(html,raw,i){
+  PV={html:html,raw:raw||'',i:i};
+  $('#previewFrame').srcdoc=window.MDX_SITE?MDX_SITE.withShim(html):html;
+  $('#preview').hidden=false;
+}
+function openPage(raw,i){ var h=standalone(raw,i); if(h) showPage(h,raw,i); else toast('لا توجد صفحة لعرضها') }
+function cardPayload(raw,i,p){
+  var f=pfiles(raw)[i]; if(!f) return null;
+  if(f.lg==='html'){
+    if(p==='css'||p==='js'){ var s=MDX_UI.split(f.code); return p==='css'?{name:'style.css',code:s.css}:{name:'script.js',code:s.js} }
+    return {name:f.name?bname(f.name):'index.html',code:standalone(raw,i)};
+  }
+  return {name:f.name?bname(f.name):'mudex-'+i+'.'+f.lg,code:f.code};
+}
+async function shareCode(name,code){
+  try{
+    var file=new File([code],name,{type:/\.html?$/i.test(name)?'text/html':'text/plain'});
+    if(navigator.canShare&&navigator.canShare({files:[file]})){ await navigator.share({files:[file],title:name}); return }
+    if(navigator.share){ await navigator.share({title:name,text:code}); return }
+  }catch(e){ if(e&&e.name==='AbortError') return }
+  copyText(code,null);
+}
+var CV={items:[],k:0};
+function cvItems(raw){
+  var out=[];
+  pfiles(raw).forEach(function(f){
+    if(!MDX_UI.isBig(f.lg,f.code,f.closed)) return;
+    if(f.lg==='html'){
+      var s=MDX_UI.split(f.code), nm=f.name?bname(f.name):'index.html', parts=!!(s.css.trim()||s.js.trim());
+      out.push({label:parts?'HTML كامل':nm,name:nm,lg:'html',code:f.code,i:f.i,p:'full'});
+      if(parts){
+        out.push({label:'HTML',name:'structure.html',lg:'html',code:s.html,i:f.i,p:'html'});
+        if(s.css.trim()) out.push({label:'CSS',name:'style.css',lg:'css',code:s.css,i:f.i,p:'css'});
+        if(s.js.trim()) out.push({label:'JS',name:'script.js',lg:'js',code:s.js,i:f.i,p:'js'});
+      }
+    }else out.push({label:f.name?bname(f.name):f.lg.toUpperCase(),name:f.name?bname(f.name):'mudex-'+f.i+'.'+f.lg,lg:f.lg,code:f.code,i:f.i,p:'all'});
+  });
+  return out;
+}
+function cvPaint(){
+  var it=CV.items[CV.k]; if(!it) return;
+  $('#cvTitle').textContent=it.name;
+  $('#cvTabs').innerHTML=CV.items.length>1?CV.items.map(function(x,k){ return '<button type="button" data-k="'+k+'" aria-pressed="'+(k===CV.k)+'">'+esc(x.label)+'</button>' }).join(''):'';
+  $('#cvCode').innerHTML=HL.run(it.lg,it.code)||esc(it.code);
+  var pre=$('#cvCode').parentNode; pre.scrollTop=0;
+}
+function cvShow(items,k){
+  if(!items.length){ toast('لا يوجد كود لعرضه'); return }
+  CV.items=items; CV.k=k||0; cvPaint(); $('#codeView').hidden=false;
+}
+function cvOpen(raw,i,p){
+  var items=cvItems(raw), k=0;
+  if(i>=0) items.forEach(function(x,n){ if(x.i===i&&(p==='css'||p==='js'?x.p===p:(x.p==='full'||x.p==='all'))&&!k) k=n });
+  cvShow(items,k);
+}
+$('#cvTabs').onclick=function(e){ var b=e.target.closest('button[data-k]'); if(b){ CV.k=+b.getAttribute('data-k'); cvPaint() } };
+$('#cvCopy').onclick=function(){ var it=CV.items[CV.k]; if(it) copyText(it.code,this) };
+$('#cvSave').onclick=function(){ var it=CV.items[CV.k]; if(it) saveFile(it.name,it.code) };
+$('#cvShare').onclick=function(){ var it=CV.items[CV.k]; if(it) shareCode(it.name,it.code) };
+$('#cvClose').onclick=function(){ $('#codeView').hidden=true };
+document.addEventListener('keydown',function(e){ if(e.key==='Escape'&&!$('#codeView').hidden) $('#codeView').hidden=true });
+$('#previewCode').onclick=function(){
+  if(PV.raw) cvOpen(PV.raw,PV.i,'');
+  else cvShow([{label:'HTML',name:'index.html',lg:'html',code:PV.html,i:-1,p:'full'}],0);
+};
+$('#previewShare').onclick=function(){ if(PV.html) shareCode('index.html',PV.html) };
 var LB={svg:''};
 function openLightbox(svg){
   svg=cleanSvg(svg); if(!svg){toast('تعذّر عرض الصورة'); return}
