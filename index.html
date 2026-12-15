@@ -1540,7 +1540,7 @@ window.MDX_UI=(function(){
   function lines(s){ s=String(s||'').trim(); return s?s.split('\n').length:0 }
   function files(text){
     var re=/```([^\n`]*)\n?([\s\S]*?)(```|$)/g, m, out=[];
-    while((m=re.exec(text))){ var nm=/^\s*(?:\/\/|#|\/\*|\x3c!--|--)\s*FILE:\s*([^\s*<>]+)/i.exec(m[2]); out.push({lg:lang(m[1]),code:m[2],closed:m[3]==='```',i:out.length,name:nm?nm[1]:''}); if(m.index===re.lastIndex) re.lastIndex++ }
+    while((m=re.exec(text))){ var nm=/^\s*(?:\/\/|#|\/\*|\x3c!--|--)\s*FILE:\s*([^\s*<>]+)/i.exec(m[2]); out.push({lg:lang(m[1]),code:m[2],closed:m[3]==='```'||(!m[3]&&/^html?$/.test(lang(m[1]))&&/<\/html>\s*$/i.test(m[2])),i:out.length,name:nm?nm[1]:''}); if(m.index===re.lastIndex) re.lastIndex++ }
     return out;
   }
   function split(code){
@@ -2231,7 +2231,7 @@ function md(src){
   var out='', last=0, m, re=/```([^\n`]*)\n?([\s\S]*?)(?:```|$)/g;
   while((m=re.exec(src))){
     if(m.index>last) out+=mdBlocks(src.slice(last,m.index));
-    out+=codeBlock(m[1].trim(),m[2].replace(/\n$/,''),/```$/.test(m[0]));
+    out+=codeBlock(m[1].trim(),m[2].replace(/\n$/,''),/```$/.test(m[0])||(/^\s*html?\s*$/i.test(m[1])&&/<\/html>\s*$/i.test(m[2])));
     last=re.lastIndex;
   }
   if(last<src.length) out+=mdBlocks(src.slice(last));
@@ -3472,6 +3472,7 @@ function chatPanel(rootSel,cfg){
           await dly(Math.min(900*fl,4000)); n--;
         }
       }
+      if(!cut&&(full.match(/```/g)||[]).length%2===1&&/<\/html>\s*$/i.test(full)) full=full.replace(/\s+$/,'')+'\n```';
       var qaNote='';
       if(kind==='code'&&window.MDX_SITE&&!cut&&!my.signal.aborted&&/```html/i.test(full)){
         try{
